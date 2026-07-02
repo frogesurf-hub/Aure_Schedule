@@ -36,6 +36,7 @@ def main() -> int:
         db.connect()
         apply_migrations(db)
         service = TaskService(TaskRepository(db))
+        service.reconcile_overdue_events()
         window = MainWindow(service)
     except Exception:
         logging.getLogger("space_schedule").exception("初始化失败")

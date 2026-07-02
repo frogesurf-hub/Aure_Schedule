@@ -1,10 +1,7 @@
-"""任务服务层：输入校验、状态变更规则、首页统计。
-
-UI 只与本层交互，不直接触碰仓储和 SQL。
-所有校验失败抛出 TaskValidationError，message 为可直接展示的中文。
-"""
+"""任务服务层：校验、派生状态、延期和逾期事件协调。"""
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 
@@ -14,27 +11,27 @@ from app.models.task import (
     IMPORTANCE_MAX,
     IMPORTANCE_MIN,
     Task,
+    TaskDelayHistory,
+    TaskOverdueEvent,
     TaskSortKey,
     TaskStatus,
+    TaskViewStatus,
 )
 from app.utils.logger import get_logger
 
 logger = get_logger("services.task_service")
-
 UPCOMING_DAYS = 7
 
 
 class TaskServiceError(Exception):
-    """服务层错误基类，message 为简洁中文。"""
+    """服务层错误基类，message 可直接展示给用户。"""
 
 
 class TaskValidationError(TaskServiceError):
-    """输入校验失败。"""
+    """输入或业务规则校验失败。"""
 
 
 class TaskNotFoundError(TaskServiceError):
-    """目标任务不存在。"""
-
     def __init__(self, message: str = "任务不存在，可能已被删除。"):
         super().__init__(message)
 
@@ -44,7 +41,9 @@ class DashboardSummary:
     today: date
     today_pending: int
     today_completed: int
+    overdue: list[Task] = field(default_factory=list)
     upcoming: list[Task] = field(default_factory=list)
+    generated_at: datetime | None = None
 
     @property
     def today_total(self) -> int:
@@ -52,13 +51,12 @@ class DashboardSummary:
 
     @property
     def progress_percent(self) -> int | None:
-        """今日完成进度百分比；今天没有任务时返回 None。"""
         if self.today_total == 0:
             return None
         return round(self.today_completed * 100 / self.today_total)
 
 
-def _now() -> datetime:
+def _system_now() -> datetime:
     return datetime.now().replace(microsecond=0)
 
 
@@ -120,9 +118,39 @@ def _normalize_importance(value) -> int:
     return number
 
 
+def _normalize_view_filter(value) -> TaskViewStatus | TaskStatus | None:
+    if value is None or value == TaskViewStatus.ALL or value == "all":
+        return None
+    if isinstance(value, TaskStatus):
+        return value
+    if isinstance(value, TaskViewStatus):
+        return value
+    if value == TaskStatus.PENDING.value:
+        return TaskStatus.PENDING
+    if value == TaskStatus.COMPLETED.value:
+        return TaskStatus.COMPLETED
+    try:
+        return TaskViewStatus(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"非法的任务状态筛选: {value!r}") from None
+
+
 class TaskService:
-    def __init__(self, repository: TaskRepository):
+    def __init__(
+        self,
+        repository: TaskRepository,
+        clock: Callable[[], datetime] | None = None,
+    ):
         self._repo = repository
+        self._clock = clock or _system_now
+
+    def _now(self, supplied: datetime | None = None) -> datetime:
+        value = supplied if supplied is not None else self._clock()
+        return value.replace(microsecond=0)
+
+    def current_time(self) -> datetime:
+        """为 UI 提供与服务层同源的当前时间。"""
+        return self._now()
 
     # ---------- 增删改 ----------
 
@@ -133,8 +161,9 @@ class TaskService:
         description=None,
         due_time=None,
         importance=None,
+        now: datetime | None = None,
     ) -> Task:
-        now = _now()
+        current = self._now(now)
         task = Task(
             id=None,
             title=_normalize_title(title),
@@ -143,8 +172,8 @@ class TaskService:
             due_time=_normalize_due_time(due_time),
             importance=_normalize_importance(importance),
             status=TaskStatus.PENDING,
-            created_at=now,
-            updated_at=now,
+            created_at=current,
+            updated_at=current,
             completed_at=None,
         )
         task = self._repo.insert(task)
@@ -159,6 +188,7 @@ class TaskService:
         description=None,
         due_time=None,
         importance=None,
+        now: datetime | None = None,
     ) -> Task:
         task = self._must_get(task_id)
         task.title = _normalize_title(title)
@@ -166,7 +196,7 @@ class TaskService:
         task.due_date = _normalize_due_date(due_date)
         task.due_time = _normalize_due_time(due_time)
         task.importance = _normalize_importance(importance)
-        task.updated_at = _now()
+        task.updated_at = self._now(now)
         self._repo.update(task)
         logger.info("更新任务 #%s: %s", task.id, task.title)
         return task
@@ -176,61 +206,153 @@ class TaskService:
             raise TaskNotFoundError()
         logger.info("删除任务 #%s", task_id)
 
-    # ---------- 状态变更 ----------
+    # ---------- 状态与延期 ----------
 
-    def complete_task(self, task_id: int) -> Task:
+    def complete_task(
+        self, task_id: int, now: datetime | None = None
+    ) -> Task:
         task = self._must_get(task_id)
         if task.status is TaskStatus.COMPLETED:
             return task
-        now = _now()
+        current = self._now(now)
+        was_overdue = task.is_overdue(current)
         task.status = TaskStatus.COMPLETED
-        task.completed_at = now
-        task.updated_at = now
-        self._repo.update(task)
+        task.completed_at = current
+        task.updated_at = current
+        self._repo.complete(task, current, was_overdue)
         logger.info("任务 #%s 标记完成", task.id)
         return task
 
-    def reopen_task(self, task_id: int) -> Task:
+    def reopen_task(
+        self, task_id: int, now: datetime | None = None
+    ) -> Task:
         task = self._must_get(task_id)
         if task.status is TaskStatus.PENDING:
             return task
         task.status = TaskStatus.PENDING
         task.completed_at = None
-        task.updated_at = _now()
+        task.updated_at = self._now(now)
         self._repo.update(task)
         logger.info("任务 #%s 恢复为未完成", task.id)
         return task
 
-    # ---------- 查询 ----------
+    def postpone_task(
+        self,
+        task_id: int,
+        new_due_date,
+        now: datetime | None = None,
+    ) -> Task:
+        task = self._must_get(task_id)
+        if task.is_completed:
+            raise TaskValidationError("已完成任务不能延期。")
+        new_date = _normalize_due_date(new_due_date)
+        if new_date <= task.due_date:
+            raise TaskValidationError("新截止日期必须晚于当前截止日期。")
+
+        current = self._now(now)
+        old_date, old_time = task.due_date, task.due_time
+        was_overdue = task.is_overdue(current)
+        if task.delay_count == 0:
+            # original_due_time 允许为 NULL；delay_count 区分“原本无时间”与未初始化。
+            task.original_due_date = old_date
+            task.original_due_time = old_time
+        task.due_date = new_date
+        task.delay_count += 1
+        task.updated_at = current
+        self._repo.postpone(task, old_date, old_time, current, was_overdue)
+        logger.info(
+            "任务 #%s 延期：%s -> %s（第 %s 次）",
+            task.id,
+            old_date,
+            new_date,
+            task.delay_count,
+        )
+        return task
+
+    # ---------- 查询与逾期协调 ----------
 
     def get_task(self, task_id: int) -> Task | None:
         return self._repo.get(task_id)
 
+    def get_delay_history(self, task_id: int) -> list[TaskDelayHistory]:
+        self._must_get(task_id)
+        return self._repo.list_delay_history(task_id)
+
+    def get_overdue_events(
+        self, task_id: int | None = None
+    ) -> list[TaskOverdueEvent]:
+        if task_id is not None:
+            self._must_get(task_id)
+        return self._repo.list_overdue_events(task_id)
+
+    def reconcile_overdue_events(
+        self, now: datetime | None = None
+    ) -> int:
+        """为当前逾期任务补齐事件；唯一索引保证重复刷新不重复插入。"""
+        current = self._now(now)
+        created_or_existing = 0
+        for task in self._repo.list_tasks(status=TaskStatus.PENDING):
+            if task.is_overdue(current):
+                self._repo.ensure_overdue_event(task, current)
+                created_or_existing += 1
+        return created_or_existing
+
     def list_tasks(
         self,
-        status: TaskStatus | str | None = None,
+        status: TaskStatus | TaskViewStatus | str | None = None,
         sort: TaskSortKey | str = TaskSortKey.DUE_DATE,
         descending: bool | None = None,
+        now: datetime | None = None,
     ) -> list[Task]:
-        return self._repo.list_tasks(
-            status=status, sort=sort, descending=descending
-        )
+        current = self._now(now)
+        self.reconcile_overdue_events(current)
+        selected = _normalize_view_filter(status)
 
-    def get_dashboard_summary(self) -> DashboardSummary:
-        """首页总览：今日计数 + 未来 7 天（明天起）未完成任务。"""
-        today = date.today()
+        if selected in (TaskStatus.PENDING, TaskViewStatus.INCOMPLETE):
+            return self._repo.list_tasks(
+                status=TaskStatus.PENDING, sort=sort, descending=descending
+            )
+        if selected in (TaskStatus.COMPLETED, TaskViewStatus.COMPLETED):
+            return self._repo.list_tasks(
+                status=TaskStatus.COMPLETED, sort=sort, descending=descending
+            )
+
+        tasks = self._repo.list_tasks(sort=sort, descending=descending)
+        if selected is TaskViewStatus.DELAYED:
+            return [
+                task for task in tasks
+                if task.view_status(current) is TaskViewStatus.DELAYED
+            ]
+        if selected is TaskViewStatus.OVERDUE:
+            return [
+                task for task in tasks
+                if task.view_status(current) is TaskViewStatus.OVERDUE
+            ]
+        return tasks
+
+    def get_dashboard_summary(
+        self, now: datetime | None = None
+    ) -> DashboardSummary:
+        current = self._now(now)
+        today = current.date()
+        self.reconcile_overdue_events(current)
+        pending = self._repo.list_tasks(status=TaskStatus.PENDING)
+        overdue = [task for task in pending if task.is_overdue(current)]
+        upcoming = [
+            task for task in self._repo.list_pending_between(
+                today + timedelta(days=1),
+                today + timedelta(days=UPCOMING_DAYS),
+            )
+            if not task.is_overdue(current)
+        ]
         return DashboardSummary(
             today=today,
             today_pending=self._repo.count_due_on(today, TaskStatus.PENDING),
-            today_completed=self._repo.count_due_on(
-                today, TaskStatus.COMPLETED
-            ),
-            upcoming=self._repo.list_pending_between(
-                today + timedelta(days=1), today + timedelta(days=UPCOMING_DAYS)
-            ),
+            today_completed=self._repo.count_due_on(today, TaskStatus.COMPLETED),
+            overdue=overdue,
+            upcoming=upcoming,
+            generated_at=current,
         )
-
-    # ---------- 内部 ----------
 
     def _must_get(self, task_id: int) -> Task:
         task = self._repo.get(task_id)

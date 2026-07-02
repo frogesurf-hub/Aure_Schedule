@@ -1,9 +1,7 @@
-"""任务总览页：完整的任务查看与管理。
-
-支持新建、编辑、删除、标记完成/未完成，
-按截止日期 / 重要程度 / 创建时间排序，按状态筛选。
-"""
+"""任务总览页：v0.1 管理能力加延期、逾期派生状态与筛选。"""
 from __future__ import annotations
+
+from datetime import datetime
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
@@ -27,25 +25,23 @@ from app.models.task import (
     DEFAULT_SORT_DESCENDING,
     Task,
     TaskSortKey,
-    TaskStatus,
+    TaskViewStatus,
     importance_label,
     importance_stars,
 )
 from app.services.task_service import TaskService, TaskServiceError
+from app.ui.dialogs.postpone_dialog import PostponeDialog
 from app.ui.dialogs.task_dialog import TaskDialog
 from app.ui.theme import COLOR_ACCENT_SOFT, COLOR_TEXT_COMPLETED, COLOR_TEXT_MUTED
 
 _COLUMNS = (
-    "状态",
-    "标题",
-    "描述",
-    "截止日期",
-    "截止时间",
-    "重要程度",
-    "创建时间",
-    "最后修改",
+    "状态", "标题", "描述", "截止日期", "截止时间",
+    "延期", "重要程度", "创建时间", "最后修改",
 )
 _DESC_SUMMARY_LEN = 24
+_COLOR_DELAYED = "#929CDC"
+_COLOR_OVERDUE = "#D08A97"
+_COLOR_OVERDUE_BG = QColor(88, 31, 44, 72)
 
 
 def _summarize(description: str) -> str:
@@ -63,18 +59,16 @@ class TaskOverviewPage(QWidget):
         super().__init__(parent)
         self._service = service
         self._row_tasks: list[Task] = []
+        self._display_now = service.current_time()
         self._descending = DEFAULT_SORT_DESCENDING[TaskSortKey.DUE_DATE]
         self._build_ui()
         self.refresh()
-
-    # ---------- UI ----------
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
         layout.setContentsMargins(28, 24, 28, 24)
         layout.setSpacing(14)
 
-        # 第一行：标题 + 新建
         header = QHBoxLayout()
         title = QLabel("任务总览")
         title.setObjectName("pageTitle")
@@ -86,22 +80,21 @@ class TaskOverviewPage(QWidget):
         header.addWidget(new_btn)
         layout.addLayout(header)
 
-        # 第二行：筛选、排序 + 操作按钮
         toolbar = QHBoxLayout()
-        toolbar.setSpacing(8)
-
-        # 注意：QComboBox 的 userData 会把 str 子类枚举（TaskStatus）
-        # 退化成普通字符串，因此这里统一只存 .value 字符串，
-        # 读取时再显式转换回枚举。
+        toolbar.setSpacing(7)
         toolbar.addWidget(QLabel("状态"))
         self._status_combo = QComboBox()
-        self._status_combo.addItem("全部", None)
-        self._status_combo.addItem("未完成", TaskStatus.PENDING.value)
-        self._status_combo.addItem("已完成", TaskStatus.COMPLETED.value)
-        self._status_combo.currentIndexChanged.connect(self.refresh)
+        self._status_combo.addItem("全部", TaskViewStatus.ALL.value)
+        self._status_combo.addItem("未完成", TaskViewStatus.INCOMPLETE.value)
+        self._status_combo.addItem("已延期", TaskViewStatus.DELAYED.value)
+        self._status_combo.addItem("已逾期", TaskViewStatus.OVERDUE.value)
+        self._status_combo.addItem("已完成", TaskViewStatus.COMPLETED.value)
+        self._status_combo.currentIndexChanged.connect(
+            lambda _index: self.refresh()
+        )
         toolbar.addWidget(self._status_combo)
 
-        toolbar.addSpacing(8)
+        toolbar.addSpacing(5)
         toolbar.addWidget(QLabel("排序"))
         self._sort_combo = QComboBox()
         self._sort_combo.addItem("按截止日期", TaskSortKey.DUE_DATE.value)
@@ -118,9 +111,7 @@ class TaskOverviewPage(QWidget):
 
         self._count_label = QLabel()
         self._count_label.setObjectName("faintLabel")
-        toolbar.addSpacing(12)
         toolbar.addWidget(self._count_label)
-
         toolbar.addStretch(1)
 
         self._edit_btn = QPushButton("编辑")
@@ -129,32 +120,27 @@ class TaskOverviewPage(QWidget):
         self._complete_btn.clicked.connect(self._on_complete)
         self._reopen_btn = QPushButton("标记未完成")
         self._reopen_btn.clicked.connect(self._on_reopen)
+        self._postpone_btn = QPushButton("延期至……")
+        self._postpone_btn.clicked.connect(self._on_postpone)
         self._delete_btn = QPushButton("删除")
         self._delete_btn.setProperty("buttonStyle", "danger")
         self._delete_btn.clicked.connect(self._on_delete)
-        for btn in (
-            self._edit_btn,
-            self._complete_btn,
-            self._reopen_btn,
-            self._delete_btn,
+        for button in (
+            self._edit_btn, self._complete_btn, self._reopen_btn,
+            self._postpone_btn, self._delete_btn,
         ):
-            btn.setEnabled(False)
-            toolbar.addWidget(btn)
+            button.setEnabled(False)
+            toolbar.addWidget(button)
         layout.addLayout(toolbar)
 
-        # 表格 + 空状态
         self._table = QTableWidget(0, len(_COLUMNS))
         self._table.setHorizontalHeaderLabels(_COLUMNS)
         self._table.verticalHeader().setVisible(False)
         self._table.setShowGrid(False)
         self._table.setAlternatingRowColors(True)
         self._table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self._table.setSelectionBehavior(
-            QAbstractItemView.SelectionBehavior.SelectRows
-        )
-        self._table.setSelectionMode(
-            QAbstractItemView.SelectionMode.SingleSelection
-        )
+        self._table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self._table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self._table.verticalHeader().setDefaultSectionSize(38)
         header_view = self._table.horizontalHeader()
         header_view.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
@@ -165,7 +151,7 @@ class TaskOverviewPage(QWidget):
 
         empty_widget = QWidget()
         empty_layout = QVBoxLayout(empty_widget)
-        empty_label = QLabel("暂无任务，点击「新建任务」开始记录你的旅程。")
+        empty_label = QLabel("当前筛选下暂无任务。")
         empty_label.setObjectName("emptyLabel")
         empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         empty_layout.addStretch(1)
@@ -177,17 +163,13 @@ class TaskOverviewPage(QWidget):
         self._stack.addWidget(empty_widget)
         layout.addWidget(self._stack, 1)
 
-    # ---------- 筛选 / 排序状态 ----------
-
-    def _current_status(self) -> TaskStatus | None:
-        value = self._status_combo.currentData()
-        return TaskStatus(value) if value is not None else None
+    def _current_status(self) -> TaskViewStatus:
+        return TaskViewStatus(self._status_combo.currentData())
 
     def _current_sort(self) -> TaskSortKey:
         return TaskSortKey(self._sort_combo.currentData())
 
     def _on_sort_key_changed(self) -> None:
-        # 切换排序字段时恢复该字段的默认方向（与 v0.1 行为一致）
         self._descending = DEFAULT_SORT_DESCENDING[self._current_sort()]
         self._update_direction_button()
         self.refresh()
@@ -200,57 +182,72 @@ class TaskOverviewPage(QWidget):
     def _update_direction_button(self) -> None:
         self._direction_btn.setText("↓ 降序" if self._descending else "↑ 升序")
 
-    # ---------- 数据刷新 ----------
-
     def refresh(self) -> None:
+        now = self._service.current_time()
         try:
             tasks = self._service.list_tasks(
                 status=self._current_status(),
                 sort=self._current_sort(),
                 descending=self._descending,
+                now=now,
             )
         except (TaskServiceError, DatabaseError, ValueError) as exc:
             QMessageBox.warning(self, "加载失败", str(exc))
             return
-
+        self._display_now = now
         self._row_tasks = tasks
         self._table.clearSelection()
         self._table.setRowCount(len(tasks))
         for row, task in enumerate(tasks):
-            self._fill_row(row, task)
-
+            self._fill_row(row, task, now)
         self._count_label.setText(f"共 {len(tasks)} 项")
         self._stack.setCurrentIndex(0 if tasks else 1)
         self._update_buttons()
 
-    def _fill_row(self, row: int, task: Task) -> None:
-        completed = task.is_completed
+    def _fill_row(self, row: int, task: Task, now: datetime) -> None:
+        view_status = task.view_status(now)
+        status_text = {
+            TaskViewStatus.INCOMPLETE: "○ 未完成",
+            TaskViewStatus.DELAYED: "↷ 已延期",
+            TaskViewStatus.OVERDUE: "! 已逾期",
+            TaskViewStatus.COMPLETED: "✓ 已完成",
+        }[view_status]
+        delay_text = (
+            f"已延期 · {task.delay_count} 次"
+            if task.has_been_delayed else "未延期"
+        )
         values = (
-            "✓ 已完成" if completed else "○ 未完成",
+            status_text,
             task.title,
             _summarize(task.description),
             task.due_date.isoformat(),
             task.due_time.strftime("%H:%M") if task.due_time else "—",
-            f"{importance_stars(task.importance)} "
-            f"{importance_label(task.importance)}",
+            delay_text,
+            f"{importance_stars(task.importance)} {importance_label(task.importance)}",
             task.created_at.strftime("%Y-%m-%d %H:%M"),
             task.updated_at.strftime("%Y-%m-%d %H:%M"),
         )
         for col, text in enumerate(values):
             item = QTableWidgetItem(text)
-            item.setFlags(
-                Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled
-            )
-            if completed:
+            item.setFlags(Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled)
+            if view_status is TaskViewStatus.COMPLETED:
                 item.setForeground(QColor(COLOR_TEXT_COMPLETED))
                 if col == 1:
                     font = item.font()
                     font.setStrikeOut(True)
                     item.setFont(font)
+            elif view_status is TaskViewStatus.OVERDUE:
+                item.setBackground(_COLOR_OVERDUE_BG)
+                item.setForeground(QColor(_COLOR_OVERDUE if col in (0, 3, 4) else "#D6B8C0"))
+            elif view_status is TaskViewStatus.DELAYED:
+                if col in (0, 5):
+                    item.setForeground(QColor(_COLOR_DELAYED))
+                elif col in (2, 7, 8):
+                    item.setForeground(QColor(COLOR_TEXT_MUTED))
             else:
                 if col == 0:
                     item.setForeground(QColor(COLOR_ACCENT_SOFT))
-                elif col in (2, 6, 7):
+                elif col in (2, 5, 7, 8):
                     item.setForeground(QColor(COLOR_TEXT_MUTED))
             self._table.setItem(row, col, item)
 
@@ -259,27 +256,22 @@ class TaskOverviewPage(QWidget):
         if not rows:
             return None
         index = rows[0].row()
-        if 0 <= index < len(self._row_tasks):
-            return self._row_tasks[index]
-        return None
+        return self._row_tasks[index] if 0 <= index < len(self._row_tasks) else None
 
     def _update_buttons(self) -> None:
         task = self._selected_task()
         if task is None:
-            for btn in (
-                self._edit_btn,
-                self._complete_btn,
-                self._reopen_btn,
-                self._delete_btn,
+            for button in (
+                self._edit_btn, self._complete_btn, self._reopen_btn,
+                self._postpone_btn, self._delete_btn,
             ):
-                btn.setEnabled(False)
+                button.setEnabled(False)
             return
         self._edit_btn.setEnabled(True)
         self._delete_btn.setEnabled(True)
         self._complete_btn.setEnabled(not task.is_completed)
         self._reopen_btn.setEnabled(task.is_completed)
-
-    # ---------- 操作 ----------
+        self._postpone_btn.setEnabled(not task.is_completed)
 
     def _on_create(self) -> None:
         dialog = TaskDialog(self._service, parent=self)
@@ -310,6 +302,14 @@ class TaskOverviewPage(QWidget):
             QMessageBox.warning(self, "操作失败", str(exc))
         self.refresh()
 
+    def _on_postpone(self) -> None:
+        task = self._selected_task()
+        if task is None or task.is_completed:
+            return
+        dialog = PostponeDialog(self._service, task, self)
+        if dialog.exec() == PostponeDialog.DialogCode.Accepted:
+            self.refresh()
+
     def _on_delete(self) -> None:
         task = self._selected_task()
         if task is None:
@@ -318,9 +318,7 @@ class TaskOverviewPage(QWidget):
         box.setWindowTitle("删除任务")
         box.setText(f"确定要删除任务「{task.title}」吗？")
         box.setInformativeText("删除后无法恢复。")
-        delete_btn = box.addButton(
-            "删除", QMessageBox.ButtonRole.DestructiveRole
-        )
+        delete_btn = box.addButton("删除", QMessageBox.ButtonRole.DestructiveRole)
         cancel_btn = box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
         box.setDefaultButton(cancel_btn)
         box.exec()

@@ -1,29 +1,29 @@
-"""任务表仓储：全部 SQL 集中在此，全部参数化。"""
+"""任务仓储：集中管理任务、延期历史与逾期事件 SQL。"""
 from __future__ import annotations
 
 from datetime import date, datetime, time
+from sqlite3 import Connection
 
 from app.database.connection import Database
 from app.models.task import (
     DEFAULT_SORT_DESCENDING,
+    OverdueResolution,
     Task,
+    TaskDelayHistory,
+    TaskOverdueEvent,
     TaskSortKey,
     TaskStatus,
 )
 
 _DATETIME_FORMAT = "%Y-%m-%d %H:%M:%S"
 
-# 键为 (排序字段, 是否降序)。主排序字段随方向翻转；
-# 重要程度、id 等次级平局字段保持稳定，不随方向翻转。
 _ORDER_BY: dict[tuple[TaskSortKey, bool], str] = {
     (TaskSortKey.DUE_DATE, False): (
-        "due_date ASC,"
-        " CASE WHEN due_time IS NULL THEN 1 ELSE 0 END ASC,"
+        "due_date ASC, CASE WHEN due_time IS NULL THEN 1 ELSE 0 END ASC,"
         " due_time ASC, importance DESC, id ASC"
     ),
     (TaskSortKey.DUE_DATE, True): (
-        "due_date DESC,"
-        " CASE WHEN due_time IS NULL THEN 1 ELSE 0 END DESC,"
+        "due_date DESC, CASE WHEN due_time IS NULL THEN 1 ELSE 0 END DESC,"
         " due_time DESC, importance DESC, id ASC"
     ),
     (TaskSortKey.IMPORTANCE, True): "importance DESC, due_date ASC, id ASC",
@@ -32,13 +32,24 @@ _ORDER_BY: dict[tuple[TaskSortKey, bool], str] = {
     (TaskSortKey.CREATED_AT, False): "created_at ASC, id ASC",
 }
 
+_INSERT_SQL = """
+INSERT INTO tasks (
+    title, description, due_date, due_time, importance,
+    status, created_at, updated_at, completed_at,
+    original_due_date, original_due_time, delay_count
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+"""
+
+_UPDATE_SQL = """
+UPDATE tasks SET
+    title = ?, description = ?, due_date = ?, due_time = ?, importance = ?,
+    status = ?, created_at = ?, updated_at = ?, completed_at = ?,
+    original_due_date = ?, original_due_time = ?, delay_count = ?
+WHERE id = ?
+"""
+
 
 def _normalize_status(status) -> TaskStatus | None:
-    """接受 TaskStatus 枚举或合法字符串；非法值明确报错，绝不静默放行。
-
-    UI 控件（QComboBox userData）会把 str 子类枚举退化成普通字符串，
-    因此查询入口必须能安全接受两种形式。
-    """
     if status is None:
         return None
     try:
@@ -53,29 +64,13 @@ def _normalize_sort(sort) -> TaskSortKey:
     except ValueError:
         raise ValueError(f"非法的排序方式: {sort!r}") from None
 
-_INSERT_SQL = """
-INSERT INTO tasks (
-    title, description, due_date, due_time, importance,
-    status, created_at, updated_at, completed_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-"""
-
-_UPDATE_SQL = """
-UPDATE tasks SET
-    title = ?, description = ?, due_date = ?, due_time = ?, importance = ?,
-    status = ?, created_at = ?, updated_at = ?, completed_at = ?
-WHERE id = ?
-"""
-
 
 def _dt_to_str(value: datetime | None) -> str | None:
     return value.strftime(_DATETIME_FORMAT) if value is not None else None
 
 
 def _str_to_dt(value: str | None) -> datetime | None:
-    return (
-        datetime.strptime(value, _DATETIME_FORMAT) if value is not None else None
-    )
+    return datetime.strptime(value, _DATETIME_FORMAT) if value else None
 
 
 def _time_to_str(value: time | None) -> str | None:
@@ -84,6 +79,23 @@ def _time_to_str(value: time | None) -> str | None:
 
 def _str_to_time(value: str | None) -> time | None:
     return time.fromisoformat(value) if value else None
+
+
+def _task_params(task: Task) -> tuple:
+    return (
+        task.title,
+        task.description,
+        task.due_date.isoformat(),
+        _time_to_str(task.due_time),
+        task.importance,
+        task.status.value,
+        _dt_to_str(task.created_at),
+        _dt_to_str(task.updated_at),
+        _dt_to_str(task.completed_at),
+        task.original_due_date.isoformat() if task.original_due_date else None,
+        _time_to_str(task.original_due_time),
+        task.delay_count,
+    )
 
 
 def _row_to_task(row) -> Task:
@@ -98,6 +110,58 @@ def _row_to_task(row) -> Task:
         created_at=_str_to_dt(row["created_at"]),
         updated_at=_str_to_dt(row["updated_at"]),
         completed_at=_str_to_dt(row["completed_at"]),
+        original_due_date=(
+            date.fromisoformat(row["original_due_date"])
+            if row["original_due_date"] else None
+        ),
+        original_due_time=_str_to_time(row["original_due_time"]),
+        delay_count=int(row["delay_count"]),
+    )
+
+
+def _row_to_delay_history(row) -> TaskDelayHistory:
+    return TaskDelayHistory(
+        id=int(row["id"]),
+        task_id=int(row["task_id"]),
+        old_due_date=date.fromisoformat(row["old_due_date"]),
+        old_due_time=_str_to_time(row["old_due_time"]),
+        new_due_date=date.fromisoformat(row["new_due_date"]),
+        new_due_time=_str_to_time(row["new_due_time"]),
+        delayed_at=_str_to_dt(row["delayed_at"]),
+        delay_reason=row["delay_reason"],
+    )
+
+
+def _row_to_overdue_event(row) -> TaskOverdueEvent:
+    resolution = row["resolution_type"]
+    return TaskOverdueEvent(
+        id=int(row["id"]),
+        task_id=int(row["task_id"]),
+        due_date_snapshot=date.fromisoformat(row["due_date_snapshot"]),
+        due_time_snapshot=_str_to_time(row["due_time_snapshot"]),
+        detected_at=_str_to_dt(row["detected_at"]),
+        resolved_at=_str_to_dt(row["resolved_at"]),
+        resolution_type=(OverdueResolution(resolution) if resolution else None),
+        created_at=_str_to_dt(row["created_at"]),
+    )
+
+
+def _insert_overdue_event(
+    conn: Connection,
+    task_id: int,
+    due_date: date,
+    due_time: time | None,
+    now: datetime,
+) -> None:
+    timestamp = _dt_to_str(now)
+    conn.execute(
+        """
+        INSERT OR IGNORE INTO task_overdue_events (
+            task_id, due_date_snapshot, due_time_snapshot,
+            detected_at, resolved_at, resolution_type, created_at
+        ) VALUES (?, ?, ?, ?, NULL, NULL, ?)
+        """,
+        (task_id, due_date.isoformat(), _time_to_str(due_time), timestamp, timestamp),
     )
 
 
@@ -106,37 +170,86 @@ class TaskRepository:
         self._db = db
 
     def insert(self, task: Task) -> Task:
-        params = (
-            task.title,
-            task.description,
-            task.due_date.isoformat(),
-            _time_to_str(task.due_time),
-            task.importance,
-            task.status.value,
-            _dt_to_str(task.created_at),
-            _dt_to_str(task.updated_at),
-            _dt_to_str(task.completed_at),
-        )
         with self._db.transaction() as conn:
-            cursor = conn.execute(_INSERT_SQL, params)
+            cursor = conn.execute(_INSERT_SQL, _task_params(task))
             task.id = cursor.lastrowid
         return task
 
     def update(self, task: Task) -> None:
-        params = (
-            task.title,
-            task.description,
-            task.due_date.isoformat(),
-            _time_to_str(task.due_time),
-            task.importance,
-            task.status.value,
-            _dt_to_str(task.created_at),
-            _dt_to_str(task.updated_at),
-            _dt_to_str(task.completed_at),
-            task.id,
-        )
         with self._db.transaction() as conn:
-            conn.execute(_UPDATE_SQL, params)
+            conn.execute(_UPDATE_SQL, _task_params(task) + (task.id,))
+
+    def complete(self, task: Task, now: datetime, was_overdue: bool) -> None:
+        """原子更新任务，并收口其尚未解决的逾期事件。"""
+        with self._db.transaction() as conn:
+            if was_overdue:
+                _insert_overdue_event(
+                    conn, task.id, task.due_date, task.due_time, now
+                )
+            conn.execute(_UPDATE_SQL, _task_params(task) + (task.id,))
+            conn.execute(
+                """
+                UPDATE task_overdue_events
+                SET resolved_at = ?, resolution_type = ?
+                WHERE task_id = ? AND resolved_at IS NULL
+                """,
+                (_dt_to_str(now), OverdueResolution.COMPLETED.value, task.id),
+            )
+
+    def postpone(
+        self,
+        task: Task,
+        old_due_date: date,
+        old_due_time: time | None,
+        now: datetime,
+        was_overdue: bool,
+    ) -> None:
+        """原子更新截止日期、追加延期历史并收口旧逾期事件。"""
+        with self._db.transaction() as conn:
+            if was_overdue:
+                _insert_overdue_event(
+                    conn, task.id, old_due_date, old_due_time, now
+                )
+            conn.execute(_UPDATE_SQL, _task_params(task) + (task.id,))
+            conn.execute(
+                """
+                INSERT INTO task_delay_history (
+                    task_id, old_due_date, old_due_time,
+                    new_due_date, new_due_time, delayed_at, delay_reason
+                ) VALUES (?, ?, ?, ?, ?, ?, NULL)
+                """,
+                (
+                    task.id,
+                    old_due_date.isoformat(),
+                    _time_to_str(old_due_time),
+                    task.due_date.isoformat(),
+                    _time_to_str(task.due_time),
+                    _dt_to_str(now),
+                ),
+            )
+            if was_overdue:
+                conn.execute(
+                    """
+                    UPDATE task_overdue_events
+                    SET resolved_at = ?, resolution_type = ?
+                    WHERE task_id = ? AND due_date_snapshot = ?
+                      AND COALESCE(due_time_snapshot, '') = COALESCE(?, '')
+                      AND resolved_at IS NULL
+                    """,
+                    (
+                        _dt_to_str(now),
+                        OverdueResolution.POSTPONED.value,
+                        task.id,
+                        old_due_date.isoformat(),
+                        _time_to_str(old_due_time),
+                    ),
+                )
+
+    def ensure_overdue_event(self, task: Task, now: datetime) -> None:
+        with self._db.transaction() as conn:
+            _insert_overdue_event(
+                conn, task.id, task.due_date, task.due_time, now
+            )
 
     def delete(self, task_id: int) -> bool:
         with self._db.transaction() as conn:
@@ -153,7 +266,6 @@ class TaskRepository:
         sort: TaskSortKey | str = TaskSortKey.DUE_DATE,
         descending: bool | None = None,
     ) -> list[Task]:
-        """descending 为 None 时使用该排序字段的默认方向。"""
         status = _normalize_status(status)
         sort = _normalize_sort(sort)
         if descending is None:
@@ -174,7 +286,6 @@ class TaskRepository:
         return int(row["n"]) if row is not None else 0
 
     def list_pending_between(self, start: date, end: date) -> list[Task]:
-        """闭区间 [start, end] 内按截止日期升序的未完成任务。"""
         sql = (
             "SELECT * FROM tasks WHERE status = ? AND due_date BETWEEN ? AND ?"
             " ORDER BY " + _ORDER_BY[(TaskSortKey.DUE_DATE, False)]
@@ -183,3 +294,22 @@ class TaskRepository:
             sql, (TaskStatus.PENDING.value, start.isoformat(), end.isoformat())
         )
         return [_row_to_task(row) for row in rows]
+
+    def list_delay_history(self, task_id: int) -> list[TaskDelayHistory]:
+        rows = self._db.query_all(
+            """
+            SELECT * FROM task_delay_history
+            WHERE task_id = ? ORDER BY delayed_at ASC, id ASC
+            """,
+            (task_id,),
+        )
+        return [_row_to_delay_history(row) for row in rows]
+
+    def list_overdue_events(self, task_id: int | None = None) -> list[TaskOverdueEvent]:
+        sql = "SELECT * FROM task_overdue_events"
+        params: tuple = ()
+        if task_id is not None:
+            sql += " WHERE task_id = ?"
+            params = (task_id,)
+        sql += " ORDER BY detected_at ASC, id ASC"
+        return [_row_to_overdue_event(row) for row in self._db.query_all(sql, params)]

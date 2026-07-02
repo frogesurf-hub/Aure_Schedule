@@ -1,7 +1,4 @@
-"""任务新建 / 编辑对话框。
-
-保存动作直接调用服务层；校验失败时弹出中文提示并保持对话框打开。
-"""
+"""任务新建 / 编辑对话框；编辑时展示只读历史信息。"""
 from __future__ import annotations
 
 from PySide6.QtCore import QDate, QTime
@@ -11,7 +8,9 @@ from PySide6.QtWidgets import (
     QDateEdit,
     QDialog,
     QFormLayout,
+    QGroupBox,
     QHBoxLayout,
+    QLabel,
     QLineEdit,
     QMessageBox,
     QPushButton,
@@ -31,7 +30,7 @@ from app.ui.widgets.time_edit import OptionalTimeEdit
 
 
 class TaskDialog(QDialog):
-    """task 为 None 时新建，否则编辑。exec() 返回 Accepted 表示已成功保存。"""
+    """task 为 None 时新建，否则编辑。"""
 
     def __init__(
         self,
@@ -44,13 +43,11 @@ class TaskDialog(QDialog):
         self._task = task
         self.setWindowTitle("编辑任务" if task else "新建任务")
         self.setModal(True)
-        self.setMinimumWidth(460)
-
+        self.setMinimumWidth(500)
         self._build_ui()
         if task is not None:
             self._load_task(task)
-
-    # ---------- UI ----------
+            self._load_history(task)
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
@@ -59,7 +56,6 @@ class TaskDialog(QDialog):
 
         form = QFormLayout()
         form.setSpacing(12)
-
         self._title_edit = QLineEdit()
         self._title_edit.setMaxLength(200)
         self._title_edit.setPlaceholderText("输入任务标题（必填）")
@@ -67,7 +63,7 @@ class TaskDialog(QDialog):
 
         self._desc_edit = QTextEdit()
         self._desc_edit.setPlaceholderText("任务描述（可选）")
-        self._desc_edit.setFixedHeight(96)
+        self._desc_edit.setFixedHeight(88)
         form.addRow("描述", self._desc_edit)
 
         self._date_edit = QDateEdit()
@@ -92,10 +88,28 @@ class TaskDialog(QDialog):
             self._importance_combo.addItem(
                 f"{value} · {IMPORTANCE_LABELS[value]}", value
             )
-        self._importance_combo.setCurrentIndex(2)  # 默认 3 · 普通
+        self._importance_combo.setCurrentIndex(2)
         form.addRow("重要程度", self._importance_combo)
-
         layout.addLayout(form)
+
+        self._history_group = QGroupBox("历史信息")
+        history_form = QFormLayout(self._history_group)
+        self._original_date = QLabel("—")
+        self._original_time = QLabel("—")
+        self._current_date = QLabel("—")
+        self._current_time = QLabel("—")
+        self._delay_count = QLabel("0")
+        self._history_text = QTextEdit()
+        self._history_text.setReadOnly(True)
+        self._history_text.setFixedHeight(92)
+        history_form.addRow("原始截止日期", self._original_date)
+        history_form.addRow("原始截止时间", self._original_time)
+        history_form.addRow("当前截止日期", self._current_date)
+        history_form.addRow("当前截止时间", self._current_time)
+        history_form.addRow("延期次数", self._delay_count)
+        history_form.addRow("延期历史", self._history_text)
+        self._history_group.setVisible(self._task is not None)
+        layout.addWidget(self._history_group)
 
         buttons = QHBoxLayout()
         buttons.addStretch(1)
@@ -117,14 +131,37 @@ class TaskDialog(QDialog):
         )
         if task.due_time is not None:
             self._time_check.setChecked(True)
-            self._time_edit.setTime(
-                QTime(task.due_time.hour, task.due_time.minute)
-            )
+            self._time_edit.setTime(QTime(task.due_time.hour, task.due_time.minute))
         index = self._importance_combo.findData(task.importance)
         if index >= 0:
             self._importance_combo.setCurrentIndex(index)
 
-    # ---------- 保存 ----------
+    def _load_history(self, task: Task) -> None:
+        self._original_date.setText(
+            task.original_due_date.isoformat() if task.original_due_date else "—"
+        )
+        self._original_time.setText(
+            task.original_due_time.strftime("%H:%M")
+            if task.original_due_time else "—"
+        )
+        self._current_date.setText(task.due_date.isoformat())
+        self._current_time.setText(
+            task.due_time.strftime("%H:%M") if task.due_time else "—"
+        )
+        self._delay_count.setText(str(task.delay_count))
+        history = self._service.get_delay_history(task.id)
+        if not history:
+            self._history_text.setPlainText("暂无延期记录")
+            return
+        lines = []
+        for item in history:
+            old_time = f" {item.old_due_time.strftime('%H:%M')}" if item.old_due_time else ""
+            new_time = f" {item.new_due_time.strftime('%H:%M')}" if item.new_due_time else ""
+            lines.append(
+                f"{item.old_due_date}{old_time} → {item.new_due_date}{new_time}"
+                f"  ·  {item.delayed_at:%Y-%m-%d %H:%M}"
+            )
+        self._history_text.setPlainText("\n".join(lines))
 
     def _on_save(self) -> None:
         title = self._title_edit.text()
@@ -132,11 +169,9 @@ class TaskDialog(QDialog):
         due_date = self._date_edit.date().toPython()
         due_time = (
             self._time_edit.time().toPython()
-            if self._time_check.isChecked()
-            else None
+            if self._time_check.isChecked() else None
         )
         importance = self._importance_combo.currentData()
-
         try:
             if self._task is None:
                 self._service.create_task(

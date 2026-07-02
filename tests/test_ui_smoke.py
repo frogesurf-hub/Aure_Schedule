@@ -13,8 +13,10 @@ from datetime import date, timedelta
 import pytest
 from PySide6.QtWidgets import QApplication
 
+from app.ui.dialogs.postpone_dialog import PostponeDialog
 from app.ui.dialogs.task_dialog import TaskDialog
 from app.ui.main_window import MainWindow, NAV_ITEMS
+from app.ui.pages.dashboard_page import DashboardPage
 from app.ui.pages.task_overview_page import TaskOverviewPage
 
 
@@ -73,7 +75,7 @@ def test_overview_status_filter_via_combo(qapp, service):
     assert "已完成的" not in _visible_titles(page)
 
     # 已完成：不得出现未完成任务
-    page._status_combo.setCurrentIndex(2)
+    page._status_combo.setCurrentIndex(4)
     assert page._table.rowCount() == 1
     assert _visible_titles(page) == ["已完成的"]
 
@@ -92,11 +94,11 @@ def test_overview_actions_keep_active_filter(qapp, service):
     page = TaskOverviewPage(service)
 
     # 已完成筛选下恢复未完成：行应立即从当前列表移除，筛选保持
-    page._status_combo.setCurrentIndex(2)
+    page._status_combo.setCurrentIndex(4)
     assert page._table.rowCount() == 1
     page._table.selectRow(0)
     page._on_reopen()
-    assert page._status_combo.currentIndex() == 2
+    assert page._status_combo.currentIndex() == 4
     assert page._table.rowCount() == 0
 
     # 未完成筛选下标记完成：行应立即从当前列表移除，筛选保持
@@ -173,3 +175,65 @@ def test_task_dialog_builds_for_create_and_edit(qapp, service):
     assert edit_dialog._title_edit.text() == "编辑对象"
     assert edit_dialog._time_check.isChecked()
     assert edit_dialog._importance_combo.currentData() == 4
+
+
+def test_overview_v02_derived_filters(qapp, service):
+    today = date.today()
+    service.create_task("普通待办", due_date=today + timedelta(days=1))
+    delayed = service.create_task("延期任务", due_date=today + timedelta(days=2))
+    service.postpone_task(delayed.id, today + timedelta(days=3))
+    service.create_task("逾期任务", due_date=today - timedelta(days=1))
+    completed = service.create_task("完成任务", due_date=today)
+    service.complete_task(completed.id)
+
+    page = TaskOverviewPage(service)
+    assert page._table.rowCount() == 4
+
+    page._status_combo.setCurrentIndex(1)
+    assert set(_visible_titles(page)) == {"普通待办", "延期任务", "逾期任务"}
+    page._status_combo.setCurrentIndex(2)
+    assert _visible_titles(page) == ["延期任务"]
+    page._status_combo.setCurrentIndex(3)
+    assert _visible_titles(page) == ["逾期任务"]
+    page._status_combo.setCurrentIndex(4)
+    assert _visible_titles(page) == ["完成任务"]
+
+
+def test_overview_postpone_refreshes_active_filters(qapp, service):
+    today = date.today()
+    overdue = service.create_task("逾期待延期", due_date=today - timedelta(days=1))
+    delayed = service.create_task("已延期再延期", due_date=today + timedelta(days=1))
+    service.postpone_task(delayed.id, today + timedelta(days=2))
+    page = TaskOverviewPage(service)
+
+    page._status_combo.setCurrentIndex(3)
+    assert _visible_titles(page) == ["逾期待延期"]
+    service.postpone_task(overdue.id, today + timedelta(days=1))
+    page.refresh()
+    assert page._status_combo.currentIndex() == 3
+    assert page._table.rowCount() == 0
+
+    page._status_combo.setCurrentIndex(2)
+    assert set(_visible_titles(page)) == {"逾期待延期", "已延期再延期"}
+    service.postpone_task(delayed.id, today + timedelta(days=3))
+    page.refresh()
+    assert "已延期再延期" in _visible_titles(page)
+
+
+def test_dashboard_overdue_region(qapp, service):
+    today = date.today()
+    overdue = service.create_task("首页逾期", due_date=today - timedelta(days=1))
+    service.create_task("首页未来", due_date=today + timedelta(days=2))
+    page = DashboardPage(service)
+    page.refresh()
+    assert [task.id for task in page._overdue_tasks] == [overdue.id]
+    assert page._overdue_count_label.text() == "共 1 项"
+
+
+def test_postpone_dialog_builds_and_preserves_time(qapp, service):
+    task = service.create_task(
+        "延期对话框", due_date=date.today(), due_time="10:30"
+    )
+    dialog = PostponeDialog(service, task)
+    assert dialog.windowTitle() == "延期任务"
+    assert dialog._date_edit.minimumDate() > dialog._date_edit.date().addDays(-1)
