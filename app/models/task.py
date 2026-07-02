@@ -1,7 +1,4 @@
-"""任务数据模型与相关枚举。
-
-v0.1 任务只包含基础字段，不含延期、逾期、提醒、目标关联等未来字段。
-"""
+"""任务数据模型、基础状态与 v0.2 派生状态。"""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -10,10 +7,25 @@ from enum import Enum
 
 
 class TaskStatus(str, Enum):
-    """用户可直接设置的任务状态。"已逾期"是未来版本的派生状态，不在此列。"""
+    """持久化状态；数据库始终只保存这两种值。"""
 
     PENDING = "pending"
     COMPLETED = "completed"
+
+
+class TaskViewStatus(str, Enum):
+    """展示/筛选状态，不写入 tasks.status。"""
+
+    ALL = "all"
+    INCOMPLETE = "incomplete"
+    DELAYED = "delayed"
+    OVERDUE = "overdue"
+    COMPLETED = "completed"
+
+
+class OverdueResolution(str, Enum):
+    COMPLETED = "completed"
+    POSTPONED = "postponed"
 
 
 class TaskSortKey(Enum):
@@ -24,14 +36,11 @@ class TaskSortKey(Enum):
     CREATED_AT = "created_at"
 
 
-# 各排序字段的默认方向（与 v0.1 行为一致）：
-# 截止日期默认升序（越早越靠前），重要程度和创建时间默认降序。
 DEFAULT_SORT_DESCENDING: dict[TaskSortKey, bool] = {
     TaskSortKey.DUE_DATE: False,
     TaskSortKey.IMPORTANCE: True,
     TaskSortKey.CREATED_AT: True,
 }
-
 
 IMPORTANCE_MIN = 1
 IMPORTANCE_MAX = 5
@@ -67,7 +76,57 @@ class Task:
     created_at: datetime
     updated_at: datetime
     completed_at: datetime | None
+    original_due_date: date | None = None
+    original_due_time: time | None = None
+    delay_count: int = 0
 
     @property
     def is_completed(self) -> bool:
         return self.status is TaskStatus.COMPLETED
+
+    @property
+    def has_been_delayed(self) -> bool:
+        return self.delay_count > 0
+
+    def deadline(self) -> datetime:
+        """当前截止时刻；仅日期任务在当天 23:59:59 截止。"""
+        return datetime.combine(
+            self.due_date, self.due_time or time(23, 59, 59)
+        )
+
+    def is_overdue(self, now: datetime) -> bool:
+        return not self.is_completed and now > self.deadline()
+
+    def view_status(self, now: datetime) -> TaskViewStatus:
+        # 固定优先级：completed > overdue > delayed > pending。
+        if self.is_completed:
+            return TaskViewStatus.COMPLETED
+        if self.is_overdue(now):
+            return TaskViewStatus.OVERDUE
+        if self.has_been_delayed:
+            return TaskViewStatus.DELAYED
+        return TaskViewStatus.INCOMPLETE
+
+
+@dataclass(frozen=True)
+class TaskDelayHistory:
+    id: int
+    task_id: int
+    old_due_date: date
+    old_due_time: time | None
+    new_due_date: date
+    new_due_time: time | None
+    delayed_at: datetime
+    delay_reason: str | None = None
+
+
+@dataclass(frozen=True)
+class TaskOverdueEvent:
+    id: int
+    task_id: int
+    due_date_snapshot: date
+    due_time_snapshot: time | None
+    detected_at: datetime
+    resolved_at: datetime | None
+    resolution_type: OverdueResolution | None
+    created_at: datetime

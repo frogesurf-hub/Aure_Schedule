@@ -59,7 +59,23 @@ QFrame#card, QFrame#statCard {
     border: 1px solid @cardBorder;
     border-radius: 12px;
 }
+QFrame#overdueCard {
+    background-color: rgba(72, 27, 40, 0.48);
+    border: 1px solid #633849;
+    border-radius: 12px;
+}
+#overdueTitle { color: #D19AA5; font-size: 14px; font-weight: 600; }
+#overdueMeta { color: #B9828D; }
+QFrame#overdueRow {
+    background-color: rgba(98, 39, 53, 0.22);
+    border: none; border-bottom: 1px solid #52303E;
+}
 QFrame#upcomingRow { background: transparent; border: none; border-bottom: 1px solid #1B2438; }
+QGroupBox {
+    border: 1px solid @cardBorder; border-radius: 9px;
+    margin-top: 10px; padding: 12px 8px 8px 8px; color: @muted;
+}
+QGroupBox::title { subcontrol-origin: margin; left: 12px; padding: 0 5px; }
 
 /* ---------- 按钮 ---------- */
 QPushButton {
