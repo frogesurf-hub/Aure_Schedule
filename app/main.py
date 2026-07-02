@@ -11,6 +11,7 @@ import sys
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from app.config.paths import ensure_directories, get_database_path
+from app.config.settings import SettingsStore
 from app.database.connection import Database
 from app.database.migrations import apply_migrations
 from app.database.repositories.goal_repository import GoalRepository
@@ -25,14 +26,13 @@ from app.services.goal_service import GoalService
 from app.services.task_dependency_service import TaskDependencyService
 from app.services.task_service import TaskService
 from app.ui.main_window import MainWindow
-from app.ui.theme import apply_theme
+from app.ui.scaling import UiScaleManager
 from app.utils.logger import get_logger, setup_logging
 
 
 def main() -> int:
     app = QApplication(sys.argv)
     app.setApplicationName("Space_Schedule")
-    apply_theme(app)
 
     db: Database | None = None
     try:
@@ -40,6 +40,11 @@ def main() -> int:
         setup_logging()
         logger = get_logger("main")
         logger.info("Space_Schedule 启动")
+
+        # 读取用户缩放设置并按当前倍率应用全局主题
+        scale_manager = UiScaleManager(SettingsStore(), app)
+        scale_manager.apply()
+        logger.info("UI 缩放 %s%%", scale_manager.percent)
 
         db = Database(get_database_path())
         db.connect()
@@ -59,7 +64,9 @@ def main() -> int:
             dependency_repository, task_repository
         )
         service.reconcile_overdue_events()
-        window = MainWindow(service, goal_service, dependency_service)
+        window = MainWindow(
+            service, goal_service, dependency_service, scale_manager
+        )
     except Exception:
         logging.getLogger("space_schedule").exception("初始化失败")
         QMessageBox.critical(

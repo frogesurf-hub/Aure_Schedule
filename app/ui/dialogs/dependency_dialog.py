@@ -32,6 +32,7 @@ from app.models.task import (
 from app.models.task_dependency import waiting_hint_text
 from app.services.task_dependency_service import TaskDependencyService
 from app.services.task_service import TaskService
+from app.ui.scaling import spx
 from app.ui.theme import (
     COLOR_ACCENT_SOFT,
     COLOR_CARD,
@@ -86,7 +87,12 @@ class TaskDependencyDialog(QDialog):
         self._graph_available = False
         self.setWindowTitle(f"依赖详情 · {task.title}")
         self.setModal(True)
-        self.setMinimumSize(720, 520)
+        self.setMinimumSize(spx(720), spx(520))
+        # 图形节点尺寸按全局缩放换算（QGraphics 元素不受 QSS 影响）
+        self._node_w = spx(_NODE_WIDTH)
+        self._node_h = spx(_NODE_HEIGHT)
+        self._column_gap = spx(_COLUMN_GAP)
+        self._row_gap = spx(_ROW_GAP)
 
         now = service.current_time()
         self._predecessors = dependency_service.list_predecessors(task.id)
@@ -219,35 +225,35 @@ class TaskDependencyDialog(QDialog):
     def _build_graph_view(self, now: datetime) -> QGraphicsView:
         scene = QGraphicsScene(self)
         rows = max(len(self._predecessors), len(self._successors), 1)
-        total_height = rows * _ROW_GAP
-        center_y = (total_height - _NODE_HEIGHT) / 2
+        total_height = rows * self._row_gap
+        center_y = (total_height - self._node_h) / 2
         pred_x = 0.0
-        center_x = _NODE_WIDTH + _COLUMN_GAP
-        succ_x = 2 * (_NODE_WIDTH + _COLUMN_GAP)
+        center_x = self._node_w + self._column_gap
+        succ_x = 2 * (self._node_w + self._column_gap)
 
         current_anchor = self._add_node(
             scene, center_x, center_y, self._task, now, is_current=True
         )
         for index, task in enumerate(self._predecessors):
-            y = index * _ROW_GAP
+            y = index * self._row_gap
             anchor = self._add_node(scene, pred_x, y, task, now)
             self._add_arrow(
                 scene,
-                QPointF(pred_x + _NODE_WIDTH, anchor.y()),
+                QPointF(pred_x + self._node_w, anchor.y()),
                 QPointF(center_x, current_anchor.y()),
             )
         for index, task in enumerate(self._successors):
-            y = index * _ROW_GAP
+            y = index * self._row_gap
             anchor = self._add_node(scene, succ_x, y, task, now)
             self._add_arrow(
                 scene,
-                QPointF(succ_x - _COLUMN_GAP, current_anchor.y()),
+                QPointF(succ_x - self._column_gap, current_anchor.y()),
                 QPointF(succ_x, anchor.y()),
             )
         view = QGraphicsView(scene)
         view.setObjectName("dependencyGraph")
         view.setRenderHint(QPainter.RenderHint.Antialiasing)
-        view.setMinimumHeight(190)
+        view.setMinimumHeight(spx(190))
         view.setDragMode(QGraphicsView.DragMode.NoDrag)
         return view
 
@@ -272,22 +278,28 @@ class TaskDependencyDialog(QDialog):
         pen = QPen(border)
         pen.setWidth(2 if is_current else 1)
         rect = scene.addRect(
-            x, y, _NODE_WIDTH, _NODE_HEIGHT, pen, QBrush(QColor(COLOR_CARD))
+            x, y, self._node_w, self._node_h, pen, QBrush(QColor(COLOR_CARD))
         )
         rect.setZValue(1)
 
         title_item = scene.addSimpleText(_elide(task.title))
+        title_font = title_item.font()
+        title_font.setPixelSize(spx(13))
+        title_item.setFont(title_font)
         title_item.setBrush(QBrush(QColor(COLOR_TEXT)))
-        title_item.setPos(x + 10, y + 6)
+        title_item.setPos(x + spx(10), y + spx(6))
         title_item.setZValue(2)
 
         status_item = scene.addSimpleText(_node_status_text(task, now, waiting))
+        status_font = status_item.font()
+        status_font.setPixelSize(spx(12))
+        status_item.setFont(status_font)
         status_item.setBrush(
             QBrush(QColor(COLOR_WAITING if waiting else _STATUS_COLORS[status]))
         )
-        status_item.setPos(x + 10, y + 26)
+        status_item.setPos(x + spx(10), y + spx(26))
         status_item.setZValue(2)
-        return QPointF(x, y + _NODE_HEIGHT / 2)
+        return QPointF(x, y + self._node_h / 2)
 
     @staticmethod
     def _add_arrow(

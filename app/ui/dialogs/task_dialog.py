@@ -1,4 +1,4 @@
-"""任务新建 / 编辑对话框；编辑时展示只读历史信息。"""
+﻿"""任务新建 / 编辑对话框；编辑时展示只读历史信息。"""
 from __future__ import annotations
 
 from PySide6.QtCore import QDate, Qt, QTime
@@ -35,6 +35,7 @@ from app.services.task_service import (
     TaskServiceError,
     TaskValidationError,
 )
+from app.ui.scaling import spx
 from app.ui.widgets.time_edit import OptionalTimeEdit
 
 
@@ -57,7 +58,7 @@ class TaskDialog(QDialog):
         self._task = task
         self.setWindowTitle("编辑任务" if task else "新建任务")
         self.setModal(True)
-        self.setMinimumWidth(500)
+        self.setMinimumWidth(spx(500))
         self._build_ui()
         self._load_goal_options(task)
         self._load_predecessor_options(task)
@@ -79,7 +80,7 @@ class TaskDialog(QDialog):
 
         self._desc_edit = QTextEdit()
         self._desc_edit.setPlaceholderText("任务描述（可选）")
-        self._desc_edit.setFixedHeight(88)
+        self._desc_edit.setFixedHeight(spx(88))
         form.addRow("描述", self._desc_edit)
 
         self._date_edit = QDateEdit()
@@ -116,7 +117,7 @@ class TaskDialog(QDialog):
         goals_layout.addWidget(hint)
         self._goal_list = QListWidget()
         self._goal_list.setObjectName("taskGoalList")
-        self._goal_list.setMaximumHeight(138)
+        self._goal_list.setMaximumHeight(spx(138))
         self._goal_list.setAlternatingRowColors(True)
         goals_layout.addWidget(self._goal_list)
         layout.addWidget(goals_group)
@@ -131,7 +132,7 @@ class TaskDialog(QDialog):
         predecessor_layout.addWidget(predecessor_hint)
         self._predecessor_list = QListWidget()
         self._predecessor_list.setObjectName("taskPredecessorList")
-        self._predecessor_list.setMaximumHeight(138)
+        self._predecessor_list.setMaximumHeight(spx(138))
         self._predecessor_list.setAlternatingRowColors(True)
         predecessor_layout.addWidget(self._predecessor_list)
         self._predecessor_group.setVisible(self._dependency_service is not None)
@@ -146,7 +147,7 @@ class TaskDialog(QDialog):
         self._delay_count = QLabel("0")
         self._history_text = QTextEdit()
         self._history_text.setReadOnly(True)
-        self._history_text.setFixedHeight(92)
+        self._history_text.setFixedHeight(spx(92))
         history_form.addRow("原始截止日期", self._original_date)
         history_form.addRow("原始截止时间", self._original_time)
         history_form.addRow("当前截止日期", self._current_date)

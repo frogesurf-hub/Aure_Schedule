@@ -1,19 +1,32 @@
-"""统一风格的占位页面：用于 v0.1 尚未开发的模块。"""
+"""统一风格的占位页面：用于尚未开发的模块。"""
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
+
+from app.ui.scaling import UiScaleManager
+from app.ui.widgets.scale_control import UiScaleControl
 
 
 class PlaceholderPage(QWidget):
-    def __init__(self, title: str, parent: QWidget | None = None):
+    def __init__(
+        self,
+        title: str,
+        parent: QWidget | None = None,
+        scale_manager: UiScaleManager | None = None,
+    ):
         super().__init__(parent)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(28, 24, 28, 24)
 
+        header = QHBoxLayout()
         title_label = QLabel(title)
         title_label.setObjectName("pageTitle")
-        layout.addWidget(title_label)
+        header.addWidget(title_label)
+        header.addStretch(1)
+        if scale_manager is not None:
+            header.addWidget(UiScaleControl(scale_manager))
+        layout.addLayout(header)
 
         layout.addStretch(1)
 

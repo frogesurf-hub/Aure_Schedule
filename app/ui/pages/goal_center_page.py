@@ -34,7 +34,9 @@ from app.models.goal import (
 from app.services.goal_service import GoalService, GoalServiceError
 from app.ui.dialogs.goal_dialog import GoalDialog
 from app.ui.dialogs.linked_tasks_dialog import LinkedTasksDialog
+from app.ui.scaling import UiScaleManager, spx
 from app.ui.theme import COLOR_TEXT_COMPLETED, COLOR_TEXT_MUTED
+from app.ui.widgets.scale_control import UiScaleControl
 
 _COLUMNS = (
     "状态", "类型", "目标名称", "开始日期", "结束日期",
@@ -46,14 +48,24 @@ class GoalCenterPage(QWidget):
     goals_changed = Signal()
     view_tasks_requested = Signal()
 
-    def __init__(self, service: GoalService, parent: QWidget | None = None):
+    def __init__(
+        self,
+        service: GoalService,
+        parent: QWidget | None = None,
+        scale_manager: UiScaleManager | None = None,
+    ):
         super().__init__(parent)
         self._service = service
+        self._scale_manager = scale_manager
         self._row_goals: list[Goal] = []
         self._task_stats = {}
         self._descending = DEFAULT_GOAL_SORT_DESCENDING[GoalSortKey.END_DATE]
         self._build_ui()
         self.refresh()
+
+    def apply_ui_scale(self) -> None:
+        """按当前全局缩放重设表格行高（基准值 × 倍率，不累乘）。"""
+        self._table.verticalHeader().setDefaultSectionSize(spx(42))
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
@@ -69,6 +81,9 @@ class GoalCenterPage(QWidget):
         new_button.setProperty("buttonStyle", "primary")
         new_button.clicked.connect(self._on_create)
         header.addWidget(new_button)
+        if self._scale_manager is not None:
+            header.addSpacing(10)
+            header.addWidget(UiScaleControl(self._scale_manager))
         layout.addLayout(header)
 
         filters = QHBoxLayout()
@@ -149,7 +164,7 @@ class GoalCenterPage(QWidget):
         self._table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self._table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self._table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self._table.verticalHeader().setDefaultSectionSize(42)
+        self.apply_ui_scale()
         header_view = self._table.horizontalHeader()
         header_view.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         header_view.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)

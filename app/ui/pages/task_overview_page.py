@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QStackedWidget,
+    QStyledItemDelegate,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -39,22 +40,38 @@ from app.services.task_service import TaskService, TaskServiceError
 from app.ui.dialogs.dependency_dialog import TaskDependencyDialog
 from app.ui.dialogs.postpone_dialog import PostponeDialog
 from app.ui.dialogs.task_dialog import TaskDialog
+from app.ui.scaling import UiScaleManager, spx
 from app.ui.theme import (
-    COLOR_ACCENT_SOFT,
     COLOR_TEXT_COMPLETED,
-    COLOR_TEXT_MUTED,
-    COLOR_WAITING,
+    importance_row_background,
 )
+from app.ui.widgets.scale_control import UiScaleControl
 
 _COLUMNS = (
     "状态", "标题", "关联目标", "描述", "截止日期", "截止时间",
     "延期", "依赖", "重要程度", "创建时间", "最后修改",
 )
 _DESC_SUMMARY_LEN = 24
-_COLOR_DELAYED = "#929CDC"
 _COLOR_OVERDUE = "#D08A97"
 _COLOR_OVERDUE_BG = QColor(88, 31, 44, 72)
-_DEPENDENCY_COL = 7
+
+
+class _TaskRowDelegate(QStyledItemDelegate):
+    """先手动填充 item 的 BackgroundRole 画刷，再交给默认绘制。
+
+    根因：全局 QSS 中存在 QTableWidget::item 规则时，样式表引擎会
+    接管 item 背景绘制并忽略 setBackground 设置的画刷，导致重要性
+    底色与逾期底色不可见。此 delegate 在样式绘制前补画背景，
+    选中高亮（半透明）仍由样式叠加在其上。
+    """
+
+    def paint(self, painter, option, index) -> None:
+        value = index.data(Qt.ItemDataRole.BackgroundRole)
+        if isinstance(value, QColor):
+            value = QBrush(value)
+        if isinstance(value, QBrush) and value.style() != Qt.BrushStyle.NoBrush:
+            painter.fillRect(option.rect, value)
+        super().paint(painter, option, index)
 
 
 def _summarize(description: str) -> str:
@@ -89,10 +106,12 @@ class TaskOverviewPage(QWidget):
         service: TaskService,
         parent: QWidget | None = None,
         dependency_service: TaskDependencyService | None = None,
+        scale_manager: UiScaleManager | None = None,
     ):
         super().__init__(parent)
         self._service = service
         self._dependency_service = dependency_service
+        self._scale_manager = scale_manager
         self._row_tasks: list[Task] = []
         self._task_goals: dict[int, list[Goal]] = {}
         self._dependency_summaries: dict[int, TaskDependencySummary] = {}
@@ -115,8 +134,12 @@ class TaskOverviewPage(QWidget):
         new_btn.setProperty("buttonStyle", "primary")
         new_btn.clicked.connect(self._on_create)
         header.addWidget(new_btn)
+        if self._scale_manager is not None:
+            header.addSpacing(10)
+            header.addWidget(UiScaleControl(self._scale_manager))
         layout.addLayout(header)
 
+        # 筛选与操作分两行，避免高缩放比例下控件被挤压到不可读
         toolbar = QHBoxLayout()
         toolbar.setSpacing(7)
         toolbar.addWidget(QLabel("状态"))
@@ -150,6 +173,11 @@ class TaskOverviewPage(QWidget):
         self._count_label.setObjectName("faintLabel")
         toolbar.addWidget(self._count_label)
         toolbar.addStretch(1)
+        layout.addLayout(toolbar)
+
+        actions = QHBoxLayout()
+        actions.setSpacing(7)
+        actions.addStretch(1)
 
         self._edit_btn = QPushButton("编辑")
         self._edit_btn.clicked.connect(self._on_edit)
@@ -170,10 +198,11 @@ class TaskOverviewPage(QWidget):
             self._reopen_btn, self._postpone_btn, self._delete_btn,
         ):
             button.setEnabled(False)
-            toolbar.addWidget(button)
-        layout.addLayout(toolbar)
+            actions.addWidget(button)
+        layout.addLayout(actions)
 
         self._table = QTableWidget(0, len(_COLUMNS))
+        self._table.setItemDelegate(_TaskRowDelegate(self._table))
         self._table.setHorizontalHeaderLabels(_COLUMNS)
         self._table.verticalHeader().setVisible(False)
         self._table.setShowGrid(False)
@@ -181,15 +210,13 @@ class TaskOverviewPage(QWidget):
         self._table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self._table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self._table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self._table.verticalHeader().setDefaultSectionSize(38)
         header_view = self._table.horizontalHeader()
         header_view.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         # 列数增多后 Stretch 列会被其他列挤压到不可见，
         # 标题与描述改为固定初始宽度的可调列，保证始终可读。
         header_view.setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
         header_view.setSectionResizeMode(3, QHeaderView.ResizeMode.Interactive)
-        self._table.setColumnWidth(1, 180)
-        self._table.setColumnWidth(3, 140)
+        self.apply_ui_scale()
         self._table.itemSelectionChanged.connect(self._update_buttons)
         self._table.doubleClicked.connect(lambda _index: self._on_edit())
 
@@ -206,6 +233,12 @@ class TaskOverviewPage(QWidget):
         self._stack.addWidget(self._table)
         self._stack.addWidget(empty_widget)
         layout.addWidget(self._stack, 1)
+
+    def apply_ui_scale(self) -> None:
+        """按当前全局缩放重设代码内的表格尺寸（基准值 × 倍率，不累乘）。"""
+        self._table.verticalHeader().setDefaultSectionSize(spx(38))
+        self._table.setColumnWidth(1, spx(180))
+        self._table.setColumnWidth(3, spx(140))
 
     def _current_status(self) -> TaskViewStatus:
         return TaskViewStatus(self._status_combo.currentData())
@@ -272,14 +305,10 @@ class TaskOverviewPage(QWidget):
         summary = self._dependency_summaries.get(task.id)
         if self._dependency_service is None:
             dependency_text = "—"
-            waiting = False
         else:
             summary = summary or TaskDependencySummary(task_id=task.id)
             dependency_text = dependency_summary_text(
                 summary, task.is_completed
-            )
-            waiting = (
-                not task.is_completed and summary.has_pending_predecessors
             )
         values = (
             status_text,
@@ -294,6 +323,10 @@ class TaskOverviewPage(QWidget):
             task.created_at.strftime("%Y-%m-%d %H:%M"),
             task.updated_at.strftime("%Y-%m-%d %H:%M"),
         )
+        # 文字配色只保留两种特殊情况：已逾期整行红字、已完成置灰降噪；
+        # 其余一律正常字体，重要程度完全交给行底色（状态优先，
+        # 已完成/已逾期行由 helper 返回 None，不叠加重要性底色）。
+        importance_bg = importance_row_background(task.importance, view_status)
         for col, text in enumerate(values):
             item = QTableWidgetItem(text)
             item.setFlags(Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled)
@@ -309,20 +342,8 @@ class TaskOverviewPage(QWidget):
                 item.setBackground(_COLOR_OVERDUE_BG)
                 color = _COLOR_OVERDUE if col in (0, 4, 5) else "#D6B8C0"
                 item.setForeground(QColor(color))
-            elif view_status is TaskViewStatus.DELAYED:
-                if col in (0, 6):
-                    item.setForeground(QColor(_COLOR_DELAYED))
-                elif col in (2, 3, 7, 9, 10):
-                    item.setForeground(QColor(COLOR_TEXT_MUTED))
-            else:
-                if col == 0:
-                    item.setForeground(QColor(COLOR_ACCENT_SOFT))
-                elif col in (2, 3, 6, 7, 9, 10):
-                    item.setForeground(QColor(COLOR_TEXT_MUTED))
-            if col == _DEPENDENCY_COL and waiting:
-                # 等待提示是补充状态：仅给依赖列上琥珀色，
-                # 不改变主状态列（已逾期/已延期优先级）的呈现。
-                item.setForeground(QColor(COLOR_WAITING))
+            elif importance_bg is not None:
+                item.setBackground(importance_bg)
             self._table.setItem(row, col, item)
 
     def _selected_task(self) -> Task | None:
