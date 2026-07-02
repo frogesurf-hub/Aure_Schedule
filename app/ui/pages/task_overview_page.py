@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.database.connection import DatabaseError
+from app.models.goal import GOAL_STATUS_LABELS, GOAL_TYPE_LABELS, Goal
 from app.models.task import (
     DEFAULT_SORT_DESCENDING,
     Task,
@@ -35,7 +36,7 @@ from app.ui.dialogs.task_dialog import TaskDialog
 from app.ui.theme import COLOR_ACCENT_SOFT, COLOR_TEXT_COMPLETED, COLOR_TEXT_MUTED
 
 _COLUMNS = (
-    "状态", "标题", "描述", "截止日期", "截止时间",
+    "状态", "标题", "关联目标", "描述", "截止日期", "截止时间",
     "延期", "重要程度", "创建时间", "最后修改",
 )
 _DESC_SUMMARY_LEN = 24
@@ -54,11 +55,28 @@ def _summarize(description: str) -> str:
     return first_line
 
 
+def _goal_summary(goals: list[Goal]) -> str:
+    if not goals:
+        return "—"
+    if len(goals) == 1:
+        return goals[0].title
+    return f"{goals[0].title} +{len(goals) - 1}"
+
+
+def _goal_tooltip(goals: list[Goal]) -> str:
+    return "\n".join(
+        f"{GOAL_TYPE_LABELS[goal.goal_type]} · {goal.title} · "
+        f"{GOAL_STATUS_LABELS[goal.status]} · {goal.progress}%"
+        for goal in goals
+    )
+
+
 class TaskOverviewPage(QWidget):
     def __init__(self, service: TaskService, parent: QWidget | None = None):
         super().__init__(parent)
         self._service = service
         self._row_tasks: list[Task] = []
+        self._task_goals: dict[int, list[Goal]] = {}
         self._display_now = service.current_time()
         self._descending = DEFAULT_SORT_DESCENDING[TaskSortKey.DUE_DATE]
         self._build_ui()
@@ -145,7 +163,7 @@ class TaskOverviewPage(QWidget):
         header_view = self._table.horizontalHeader()
         header_view.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         header_view.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        header_view.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        header_view.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
         self._table.itemSelectionChanged.connect(self._update_buttons)
         self._table.doubleClicked.connect(lambda _index: self._on_edit())
 
@@ -197,6 +215,9 @@ class TaskOverviewPage(QWidget):
         self._display_now = now
         self._row_tasks = tasks
         self._table.clearSelection()
+        self._task_goals = self._service.get_linked_goals_for_tasks(
+            task.id for task in tasks
+        )
         self._table.setRowCount(len(tasks))
         for row, task in enumerate(tasks):
             self._fill_row(row, task, now)
@@ -219,6 +240,7 @@ class TaskOverviewPage(QWidget):
         values = (
             status_text,
             task.title,
+            _goal_summary(self._task_goals.get(task.id, [])),
             _summarize(task.description),
             task.due_date.isoformat(),
             task.due_time.strftime("%H:%M") if task.due_time else "—",
@@ -230,6 +252,8 @@ class TaskOverviewPage(QWidget):
         for col, text in enumerate(values):
             item = QTableWidgetItem(text)
             item.setFlags(Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled)
+            if col == 2:
+                item.setToolTip(_goal_tooltip(self._task_goals.get(task.id, [])))
             if view_status is TaskViewStatus.COMPLETED:
                 item.setForeground(QColor(COLOR_TEXT_COMPLETED))
                 if col == 1:
@@ -238,16 +262,17 @@ class TaskOverviewPage(QWidget):
                     item.setFont(font)
             elif view_status is TaskViewStatus.OVERDUE:
                 item.setBackground(_COLOR_OVERDUE_BG)
-                item.setForeground(QColor(_COLOR_OVERDUE if col in (0, 3, 4) else "#D6B8C0"))
+                color = _COLOR_OVERDUE if col in (0, 4, 5) else "#D6B8C0"
+                item.setForeground(QColor(color))
             elif view_status is TaskViewStatus.DELAYED:
-                if col in (0, 5):
+                if col in (0, 6):
                     item.setForeground(QColor(_COLOR_DELAYED))
-                elif col in (2, 7, 8):
+                elif col in (2, 3, 8, 9):
                     item.setForeground(QColor(COLOR_TEXT_MUTED))
             else:
                 if col == 0:
                     item.setForeground(QColor(COLOR_ACCENT_SOFT))
-                elif col in (2, 5, 7, 8):
+                elif col in (2, 3, 6, 8, 9):
                     item.setForeground(QColor(COLOR_TEXT_MUTED))
             self._table.setItem(row, col, item)
 

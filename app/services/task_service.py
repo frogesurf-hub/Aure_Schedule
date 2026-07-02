@@ -6,6 +6,10 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 
 from app.database.repositories.task_repository import TaskRepository
+from app.database.repositories.task_goal_link_repository import (
+    TaskGoalLinkRepository,
+)
+from app.models.goal import Goal
 from app.models.task import (
     IMPORTANCE_DEFAULT,
     IMPORTANCE_MAX,
@@ -140,9 +144,11 @@ class TaskService:
         self,
         repository: TaskRepository,
         clock: Callable[[], datetime] | None = None,
+        link_repository: TaskGoalLinkRepository | None = None,
     ):
         self._repo = repository
         self._clock = clock or _system_now
+        self._link_repo = link_repository
 
     def _now(self, supplied: datetime | None = None) -> datetime:
         value = supplied if supplied is not None else self._clock()
@@ -151,6 +157,20 @@ class TaskService:
     def current_time(self) -> datetime:
         """为 UI 提供与服务层同源的当前时间。"""
         return self._now()
+
+    def _normalize_goal_ids(self, goal_ids, preserve_none: bool = False):
+        if goal_ids is None and preserve_none:
+            return None
+        values = () if goal_ids is None else goal_ids
+        if self._link_repo is None:
+            values = tuple(values)
+            if values:
+                raise TaskValidationError("任务关联服务尚未配置。")
+            return values
+        try:
+            return self._link_repo.normalize_goal_ids(values)
+        except ValueError as exc:
+            raise TaskValidationError(str(exc)) from None
 
     # ---------- 增删改 ----------
 
@@ -162,6 +182,7 @@ class TaskService:
         due_time=None,
         importance=None,
         now: datetime | None = None,
+        goal_ids=(),
     ) -> Task:
         current = self._now(now)
         task = Task(
@@ -176,7 +197,10 @@ class TaskService:
             updated_at=current,
             completed_at=None,
         )
-        task = self._repo.insert(task)
+        try:
+            task = self._repo.insert(task, self._normalize_goal_ids(goal_ids))
+        except ValueError as exc:
+            raise TaskValidationError(str(exc)) from None
         logger.info("创建任务 #%s: %s", task.id, task.title)
         return task
 
@@ -189,6 +213,7 @@ class TaskService:
         due_time=None,
         importance=None,
         now: datetime | None = None,
+        goal_ids=None,
     ) -> Task:
         task = self._must_get(task_id)
         task.title = _normalize_title(title)
@@ -197,7 +222,12 @@ class TaskService:
         task.due_time = _normalize_due_time(due_time)
         task.importance = _normalize_importance(importance)
         task.updated_at = self._now(now)
-        self._repo.update(task)
+        try:
+            self._repo.update(
+                task, self._normalize_goal_ids(goal_ids, preserve_none=True)
+            )
+        except ValueError as exc:
+            raise TaskValidationError(str(exc)) from None
         logger.info("更新任务 #%s: %s", task.id, task.title)
         return task
 
@@ -277,6 +307,37 @@ class TaskService:
     def get_delay_history(self, task_id: int) -> list[TaskDelayHistory]:
         self._must_get(task_id)
         return self._repo.list_delay_history(task_id)
+
+    def list_linkable_goals(self) -> list[Goal]:
+        """返回全部目标，包括已完成和已归档目标。"""
+        if self._link_repo is None:
+            return []
+        return self._link_repo.list_all_goals()
+
+    def get_linked_goals(self, task_id: int) -> list[Goal]:
+        self._must_get(task_id)
+        if self._link_repo is None:
+            return []
+        return self._link_repo.list_goals_for_task(task_id)
+
+    def get_linked_goals_for_tasks(
+        self, task_ids
+    ) -> dict[int, list[Goal]]:
+        ids = tuple(int(task_id) for task_id in task_ids)
+        if self._link_repo is None:
+            return {task_id: [] for task_id in ids}
+        return self._link_repo.list_goals_for_tasks(ids)
+
+    def replace_task_goals(self, task_id: int, goal_ids) -> None:
+        self._must_get(task_id)
+        if self._link_repo is None:
+            raise TaskServiceError("任务关联服务尚未配置。")
+        try:
+            self._link_repo.replace_for_task(
+                task_id, self._normalize_goal_ids(goal_ids)
+            )
+        except ValueError as exc:
+            raise TaskValidationError(str(exc)) from None
 
     def get_overdue_events(
         self, task_id: int | None = None

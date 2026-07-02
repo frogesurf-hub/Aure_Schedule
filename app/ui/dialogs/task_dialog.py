@@ -1,7 +1,7 @@
 """任务新建 / 编辑对话框；编辑时展示只读历史信息。"""
 from __future__ import annotations
 
-from PySide6.QtCore import QDate, QTime
+from PySide6.QtCore import QDate, Qt, QTime
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -11,6 +11,8 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QLabel,
+    QListWidget,
+    QListWidgetItem,
     QLineEdit,
     QMessageBox,
     QPushButton,
@@ -20,6 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.database.connection import DatabaseError
+from app.models.goal import GOAL_STATUS_LABELS, GOAL_TYPE_LABELS
 from app.models.task import IMPORTANCE_LABELS, Task
 from app.services.task_service import (
     TaskService,
@@ -45,6 +48,7 @@ class TaskDialog(QDialog):
         self.setModal(True)
         self.setMinimumWidth(500)
         self._build_ui()
+        self._load_goal_options(task)
         if task is not None:
             self._load_task(task)
             self._load_history(task)
@@ -92,6 +96,19 @@ class TaskDialog(QDialog):
         form.addRow("重要程度", self._importance_combo)
         layout.addLayout(form)
 
+        goals_group = QGroupBox("关联目标")
+        goals_layout = QVBoxLayout(goals_group)
+        goals_layout.setContentsMargins(10, 14, 10, 10)
+        hint = QLabel("可多选；已完成或已归档目标仍可用于历史关联。")
+        hint.setObjectName("mutedLabel")
+        goals_layout.addWidget(hint)
+        self._goal_list = QListWidget()
+        self._goal_list.setObjectName("taskGoalList")
+        self._goal_list.setMaximumHeight(138)
+        self._goal_list.setAlternatingRowColors(True)
+        goals_layout.addWidget(self._goal_list)
+        layout.addWidget(goals_group)
+
         self._history_group = QGroupBox("历史信息")
         history_form = QFormLayout(self._history_group)
         self._original_date = QLabel("—")
@@ -136,6 +153,39 @@ class TaskDialog(QDialog):
         if index >= 0:
             self._importance_combo.setCurrentIndex(index)
 
+    def _load_goal_options(self, task: Task | None) -> None:
+        selected = (
+            {goal.id for goal in self._service.get_linked_goals(task.id)}
+            if task is not None else set()
+        )
+        goals = self._service.list_linkable_goals()
+        if not goals:
+            item = QListWidgetItem("暂无目标（可先到目标中心创建）")
+            item.setFlags(Qt.ItemFlag.NoItemFlags)
+            self._goal_list.addItem(item)
+            return
+        for goal in goals:
+            text = (
+                f"{GOAL_TYPE_LABELS[goal.goal_type]} · {goal.title}  "
+                f"[{GOAL_STATUS_LABELS[goal.status]} · {goal.progress}%]"
+            )
+            item = QListWidgetItem(text)
+            item.setData(Qt.ItemDataRole.UserRole, goal.id)
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(
+                Qt.CheckState.Checked if goal.id in selected
+                else Qt.CheckState.Unchecked
+            )
+            self._goal_list.addItem(item)
+
+    def selected_goal_ids(self) -> list[int]:
+        return [
+            int(self._goal_list.item(index).data(Qt.ItemDataRole.UserRole))
+            for index in range(self._goal_list.count())
+            if self._goal_list.item(index).data(Qt.ItemDataRole.UserRole) is not None
+            and self._goal_list.item(index).checkState() is Qt.CheckState.Checked
+        ]
+
     def _load_history(self, task: Task) -> None:
         self._original_date.setText(
             task.original_due_date.isoformat() if task.original_due_date else "—"
@@ -172,12 +222,14 @@ class TaskDialog(QDialog):
             if self._time_check.isChecked() else None
         )
         importance = self._importance_combo.currentData()
+        goal_ids = self.selected_goal_ids()
         try:
             if self._task is None:
                 self._service.create_task(
                     title=title,
                     due_date=due_date,
                     description=description,
+                    goal_ids=goal_ids,
                     due_time=due_time,
                     importance=importance,
                 )
@@ -187,6 +239,7 @@ class TaskDialog(QDialog):
                     title=title,
                     due_date=due_date,
                     description=description,
+                    goal_ids=goal_ids,
                     due_time=due_time,
                     importance=importance,
                 )

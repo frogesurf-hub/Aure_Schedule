@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, time
 from sqlite3 import Connection
+from typing import TYPE_CHECKING
 
 from app.database.connection import Database
 from app.models.task import (
@@ -14,6 +15,12 @@ from app.models.task import (
     TaskSortKey,
     TaskStatus,
 )
+
+if TYPE_CHECKING:
+    from app.database.repositories.task_goal_link_repository import (
+        TaskGoalLinkRepository,
+    )
+
 
 _DATETIME_FORMAT = "%Y-%m-%d %H:%M:%S"
 
@@ -166,18 +173,35 @@ def _insert_overdue_event(
 
 
 class TaskRepository:
-    def __init__(self, db: Database):
+    def __init__(
+        self,
+        db: Database,
+        link_repository: "TaskGoalLinkRepository | None" = None,
+    ):
         self._db = db
+        self._link_repo = link_repository
 
-    def insert(self, task: Task) -> Task:
+    def insert(self, task: Task, goal_ids=()) -> Task:
         with self._db.transaction() as conn:
             cursor = conn.execute(_INSERT_SQL, _task_params(task))
             task.id = cursor.lastrowid
+            if self._link_repo is not None:
+                self._link_repo.replace_for_task_in_transaction(
+                    conn, task.id, goal_ids, task.created_at
+                )
+            elif goal_ids:
+                raise ValueError("任务关联仓储尚未配置。")
         return task
 
-    def update(self, task: Task) -> None:
+    def update(self, task: Task, goal_ids=None) -> None:
         with self._db.transaction() as conn:
             conn.execute(_UPDATE_SQL, _task_params(task) + (task.id,))
+            if goal_ids is not None:
+                if self._link_repo is None:
+                    raise ValueError("任务关联仓储尚未配置。")
+                self._link_repo.replace_for_task_in_transaction(
+                    conn, task.id, goal_ids, task.updated_at
+                )
 
     def complete(self, task: Task, now: datetime, was_overdue: bool) -> None:
         """原子更新任务，并收口其尚未解决的逾期事件。"""

@@ -97,6 +97,9 @@ class MainWindow(QMainWindow):
         self._dashboard.view_goals_requested.connect(
             lambda: self._nav.setCurrentRow(3)
         )
+        self._goal_center.view_tasks_requested.connect(
+            lambda: self._nav.setCurrentRow(1)
+        )
         self._goal_center.goals_changed.connect(self._dashboard.refresh)
         self._nav.currentRowChanged.connect(self._on_nav_changed)
         self._nav.setCurrentRow(0)
