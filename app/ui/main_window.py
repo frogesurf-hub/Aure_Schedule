@@ -1,0 +1,129 @@
+"""主窗口：左侧导航 + 右侧页面栈。"""
+from __future__ import annotations
+
+import random
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor, QPainter, QPaintEvent
+from PySide6.QtWidgets import (
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QListWidget,
+    QMainWindow,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from app import __version__
+from app.services.task_service import TaskService
+from app.ui.pages.dashboard_page import DashboardPage
+from app.ui.pages.placeholder_page import PlaceholderPage
+from app.ui.pages.task_overview_page import TaskOverviewPage
+
+NAV_ITEMS = ("首页", "任务总览", "日历计划", "目标中心", "周总结", "忏悔页", "设置")
+_SIDEBAR_WIDTH = 188
+
+
+class NavSidebar(QFrame):
+    """侧栏容器：背景上绘制极淡的固定星点作为局部装饰。"""
+
+    _STAR_COUNT = 28
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setObjectName("navSidebar")
+        rng = random.Random(2026)
+        self._stars = [
+            (
+                rng.random(),
+                rng.random(),
+                rng.uniform(0.7, 1.5),
+                rng.randint(26, 62),
+            )
+            for _ in range(self._STAR_COUNT)
+        ]
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        width, height = self.width(), self.height()
+        for x, y, radius, alpha in self._stars:
+            painter.setBrush(QColor(199, 210, 254, alpha))
+            painter.drawEllipse(
+                int(x * width) - 1, int(y * height) - 1, int(radius * 2), int(radius * 2)
+            )
+        painter.end()
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, service: TaskService):
+        super().__init__()
+        self._service = service
+        self.setWindowTitle("Space_Schedule")
+        self.resize(1160, 740)
+        self.setMinimumSize(980, 620)
+
+        central = QWidget()
+        root = QHBoxLayout(central)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        root.addWidget(self._build_sidebar())
+
+        self._stack = QStackedWidget()
+        self._dashboard = DashboardPage(service)
+        self._overview = TaskOverviewPage(service)
+        self._stack.addWidget(self._dashboard)
+        self._stack.addWidget(self._overview)
+        for name in NAV_ITEMS[2:]:
+            self._stack.addWidget(PlaceholderPage(name))
+        root.addWidget(self._stack, 1)
+
+        self.setCentralWidget(central)
+
+        self._dashboard.view_all_requested.connect(
+            lambda: self._nav.setCurrentRow(1)
+        )
+        self._nav.currentRowChanged.connect(self._on_nav_changed)
+        self._nav.setCurrentRow(0)
+
+    def _build_sidebar(self) -> QFrame:
+        sidebar = NavSidebar()
+        sidebar.setFixedWidth(_SIDEBAR_WIDTH)
+        box = QVBoxLayout(sidebar)
+        box.setContentsMargins(0, 20, 0, 14)
+        box.setSpacing(4)
+
+        title = QLabel("Space Schedule")
+        title.setObjectName("appTitle")
+        title.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        subtitle = QLabel("星 途 日 志")
+        subtitle.setObjectName("appSubtitle")
+        subtitle.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        box.addWidget(title)
+        box.addWidget(subtitle)
+        box.addSpacing(16)
+
+        self._nav = QListWidget()
+        self._nav.setObjectName("navList")
+        self._nav.addItems(NAV_ITEMS)
+        box.addWidget(self._nav, 1)
+
+        version = QLabel(f"v{__version__} · 数据保存在本地")
+        version.setObjectName("versionLabel")
+        version.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        box.addWidget(version)
+        return sidebar
+
+    def _on_nav_changed(self, row: int) -> None:
+        if row < 0:
+            return
+        self._stack.setCurrentIndex(row)
+        page = self._stack.widget(row)
+        refresh = getattr(page, "refresh", None)
+        if callable(refresh):
+            refresh()

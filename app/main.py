@@ -1,0 +1,56 @@
+"""应用装配与启动逻辑。
+
+run.py 只调用这里的 main()；本模块负责初始化目录、日志、
+数据库、迁移和服务，再创建主窗口。
+"""
+from __future__ import annotations
+
+import logging
+import sys
+
+from PySide6.QtWidgets import QApplication, QMessageBox
+
+from app.config.paths import ensure_directories, get_database_path
+from app.database.connection import Database
+from app.database.migrations import apply_migrations
+from app.database.repositories.task_repository import TaskRepository
+from app.services.task_service import TaskService
+from app.ui.main_window import MainWindow
+from app.ui.theme import apply_theme
+from app.utils.logger import get_logger, setup_logging
+
+
+def main() -> int:
+    app = QApplication(sys.argv)
+    app.setApplicationName("Space_Schedule")
+    apply_theme(app)
+
+    db: Database | None = None
+    try:
+        ensure_directories()
+        setup_logging()
+        logger = get_logger("main")
+        logger.info("Space_Schedule 启动")
+
+        db = Database(get_database_path())
+        db.connect()
+        apply_migrations(db)
+        service = TaskService(TaskRepository(db))
+        window = MainWindow(service)
+    except Exception:
+        logging.getLogger("space_schedule").exception("初始化失败")
+        QMessageBox.critical(
+            None,
+            "启动失败",
+            "程序初始化失败，请查看日志目录中的日志文件。\n"
+            r"日志位置：%APPDATA%\Space_Schedule\logs",
+        )
+        if db is not None:
+            db.close()
+        return 1
+
+    window.show()
+    exit_code = app.exec()
+    logger.info("Space_Schedule 退出，代码 %s", exit_code)
+    db.close()
+    return exit_code
