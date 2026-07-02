@@ -7,6 +7,7 @@ from app.database.connection import Database
 from app.database.migrations import apply_migrations
 from app.database.repositories.goal_repository import GoalRepository
 from app.database.repositories.task_repository import TaskRepository
+from app.database.repositories.task_goal_link_repository import TaskGoalLinkRepository
 from app.services.goal_service import GoalService
 from app.services.task_service import TaskService
 
@@ -21,13 +22,18 @@ def db(tmp_path):
 
 
 @pytest.fixture
-def repository(db):
-    return TaskRepository(db)
+def link_repository(db):
+    return TaskGoalLinkRepository(db)
 
 
 @pytest.fixture
-def service(repository):
-    return TaskService(repository)
+def repository(db, link_repository):
+    return TaskRepository(db, link_repository)
+
+
+@pytest.fixture
+def service(repository, link_repository):
+    return TaskService(repository, link_repository=link_repository)
 
 
 @pytest.fixture
@@ -36,5 +42,5 @@ def goal_repository(db):
 
 
 @pytest.fixture
-def goal_service(goal_repository):
-    return GoalService(goal_repository)
+def goal_service(goal_repository, link_repository):
+    return GoalService(goal_repository, link_repository=link_repository)

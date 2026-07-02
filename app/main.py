@@ -15,6 +15,9 @@ from app.database.connection import Database
 from app.database.migrations import apply_migrations
 from app.database.repositories.goal_repository import GoalRepository
 from app.database.repositories.task_repository import TaskRepository
+from app.database.repositories.task_goal_link_repository import (
+    TaskGoalLinkRepository,
+)
 from app.services.goal_service import GoalService
 from app.services.task_service import TaskService
 from app.ui.main_window import MainWindow
@@ -37,8 +40,13 @@ def main() -> int:
         db = Database(get_database_path())
         db.connect()
         apply_migrations(db)
-        service = TaskService(TaskRepository(db))
-        goal_service = GoalService(GoalRepository(db))
+        link_repository = TaskGoalLinkRepository(db)
+        service = TaskService(
+            TaskRepository(db, link_repository), link_repository=link_repository
+        )
+        goal_service = GoalService(
+            GoalRepository(db), link_repository=link_repository
+        )
         service.reconcile_overdue_events()
         window = MainWindow(service, goal_service)
     except Exception:

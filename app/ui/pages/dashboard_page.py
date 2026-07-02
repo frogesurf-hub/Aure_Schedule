@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.models.goal import GOAL_TYPE_LABELS, Goal
+from app.models.task_goal_link import GoalTaskStats
 from app.models.task import Task, importance_label, importance_stars
 from app.services.goal_service import GoalService
 from app.services.task_service import TaskService
@@ -47,6 +48,7 @@ class DashboardPage(QWidget):
         self._goal_service = goal_service
         self._overdue_tasks: list[Task] = []
         self._goal_overview: list[Goal] = []
+        self._goal_task_stats: dict[int, GoalTaskStats] = {}
         self._build_ui()
 
     def _build_ui(self) -> None:
@@ -210,7 +212,11 @@ class DashboardPage(QWidget):
             self._progress_caption.setText(
                 f"今日完成进度 · {summary.today_completed}/{summary.today_total}"
             )
-        self._rebuild_goals(self._goal_service.get_active_overview(3))
+        goals = self._goal_service.get_active_overview(3)
+        self._goal_task_stats = self._goal_service.get_task_stats_for_goals(
+            goal.id for goal in goals
+        )
+        self._rebuild_goals(goals)
         self._rebuild_overdue(summary.overdue, summary.generated_at)
         self._rebuild_upcoming(summary.upcoming)
 
@@ -235,9 +241,11 @@ class DashboardPage(QWidget):
             return
         self._goal_count_label.setText(f"显示 {len(goals)} 项")
         for index, goal in enumerate(goals):
-            self._goal_layout.insertWidget(index, self._make_goal_row(goal))
+            self._goal_layout.insertWidget(
+                index, self._make_goal_row(goal, self._goal_task_stats[goal.id])
+            )
 
-    def _make_goal_row(self, goal: Goal) -> QFrame:
+    def _make_goal_row(self, goal: Goal, stats: GoalTaskStats) -> QFrame:
         row = QFrame()
         row.setObjectName("goalOverviewRow")
         box = QHBoxLayout(row)
@@ -249,6 +257,12 @@ class DashboardPage(QWidget):
         title = QLabel(goal.title)
         progress = QProgressBar()
         progress.setRange(0, 100)
+        task_summary = QLabel(
+            f"关联任务完成 {stats.completed} / {stats.total}"
+            if stats.total else "暂无关联任务"
+        )
+        task_summary.setObjectName("mutedLabel")
+        task_summary.setMinimumWidth(145)
         progress.setValue(goal.progress)
         progress.setTextVisible(False)
         progress.setFixedWidth(150)
@@ -261,6 +275,7 @@ class DashboardPage(QWidget):
         box.addWidget(title, 1)
         box.addWidget(progress)
         box.addWidget(percent)
+        box.addWidget(task_summary)
         box.addWidget(end_date)
         return row
 

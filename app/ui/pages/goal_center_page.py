@@ -33,21 +33,24 @@ from app.models.goal import (
 )
 from app.services.goal_service import GoalService, GoalServiceError
 from app.ui.dialogs.goal_dialog import GoalDialog
+from app.ui.dialogs.linked_tasks_dialog import LinkedTasksDialog
 from app.ui.theme import COLOR_TEXT_COMPLETED, COLOR_TEXT_MUTED
 
 _COLUMNS = (
     "状态", "类型", "目标名称", "开始日期", "结束日期",
-    "当前进度", "时间状态", "创建时间", "最后修改",
+    "当前进度", "关联任务统计", "时间状态", "创建时间", "最后修改",
 )
 
 
 class GoalCenterPage(QWidget):
     goals_changed = Signal()
+    view_tasks_requested = Signal()
 
     def __init__(self, service: GoalService, parent: QWidget | None = None):
         super().__init__(parent)
         self._service = service
         self._row_goals: list[Goal] = []
+        self._task_stats = {}
         self._descending = DEFAULT_GOAL_SORT_DESCENDING[GoalSortKey.END_DATE]
         self._build_ui()
         self.refresh()
@@ -106,6 +109,8 @@ class GoalCenterPage(QWidget):
 
         actions = QHBoxLayout()
         actions.addStretch(1)
+        self._view_tasks_button = QPushButton("查看关联任务")
+        self._view_tasks_button.clicked.connect(self._on_view_tasks)
         self._edit_button = QPushButton("编辑")
         self._edit_button.clicked.connect(self._on_edit)
         self._complete_button = QPushButton("标记完成")
@@ -129,6 +134,7 @@ class GoalCenterPage(QWidget):
         self._delete_button.clicked.connect(self._on_delete)
         for button in (
             self._edit_button, self._complete_button, self._reopen_button,
+            self._view_tasks_button,
             self._archive_button, self._restore_button, self._delete_button,
         ):
             button.setEnabled(False)
@@ -192,6 +198,9 @@ class GoalCenterPage(QWidget):
             return
         self._row_goals = goals
         self._table.clearSelection()
+        self._task_stats = self._service.get_task_stats_for_goals(
+            goal.id for goal in goals
+        )
         self._table.setRowCount(len(goals))
         for row, goal in enumerate(goals):
             self._fill_row(row, goal)
@@ -200,6 +209,11 @@ class GoalCenterPage(QWidget):
         self._update_buttons()
 
     def _fill_row(self, row: int, goal: Goal) -> None:
+        stats = self._task_stats[goal.id]
+        stats_text = (
+            f"共 {stats.total} · 完成 {stats.completed} · "
+            f"未完成 {stats.pending} · 延期 {stats.delayed} · 逾期 {stats.overdue}"
+        )
         values = (
             GOAL_STATUS_LABELS[goal.status],
             GOAL_TYPE_LABELS[goal.goal_type],
@@ -207,6 +221,7 @@ class GoalCenterPage(QWidget):
             goal.start_date.isoformat(),
             goal.end_date.isoformat(),
             "",
+            stats_text,
             goal.timeline_text(date.today()),
             goal.created_at.strftime("%Y-%m-%d %H:%M"),
             goal.updated_at.strftime("%Y-%m-%d %H:%M"),
@@ -220,7 +235,7 @@ class GoalCenterPage(QWidget):
                 item.setForeground(QColor(COLOR_TEXT_MUTED))
             elif column in (0, 1):
                 item.setForeground(QColor("#AEB8F0"))
-            elif column in (6, 7, 8):
+            elif column in (7, 8, 9):
                 item.setForeground(QColor(COLOR_TEXT_MUTED))
             self._table.setItem(row, column, item)
         progress = QProgressBar()
@@ -240,12 +255,14 @@ class GoalCenterPage(QWidget):
     def _update_buttons(self) -> None:
         goal = self._selected_goal()
         for button in (
-            self._edit_button, self._complete_button, self._reopen_button,
-            self._archive_button, self._restore_button, self._delete_button,
+            self._view_tasks_button, self._edit_button, self._complete_button,
+            self._reopen_button, self._archive_button, self._restore_button,
+            self._delete_button,
         ):
             button.setEnabled(False)
         if goal is None:
             return
+        self._view_tasks_button.setEnabled(True)
         self._edit_button.setEnabled(True)
         self._delete_button.setEnabled(True)
         self._complete_button.setEnabled(goal.is_active)
@@ -257,6 +274,14 @@ class GoalCenterPage(QWidget):
         dialog = GoalDialog(self._service, parent=self)
         if dialog.exec() == GoalDialog.DialogCode.Accepted:
             self._changed()
+
+    def _on_view_tasks(self) -> None:
+        goal = self._selected_goal()
+        if goal is None:
+            return
+        dialog = LinkedTasksDialog(self._service, goal, self)
+        dialog.view_tasks_requested.connect(self.view_tasks_requested.emit)
+        dialog.exec()
 
     def _on_edit(self) -> None:
         goal = self._selected_goal()

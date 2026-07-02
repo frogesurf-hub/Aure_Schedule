@@ -11,11 +11,13 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from datetime import date, timedelta
 
 import pytest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QApplication, QLabel
 
 from app.models.goal import GoalStatus, GoalType
 
 from app.ui.dialogs.goal_dialog import GoalDialog
+from app.ui.dialogs.linked_tasks_dialog import LinkedTasksDialog
 from app.ui.dialogs.postpone_dialog import PostponeDialog
 from app.ui.dialogs.task_dialog import TaskDialog
 from app.ui.main_window import MainWindow, NAV_ITEMS
@@ -354,4 +356,112 @@ def test_dashboard_goal_navigation_signal(qapp, service, goal_service):
     window._dashboard.view_goals_requested.emit()
     assert window._nav.currentRow() == 3
     assert window._stack.currentWidget() is window._goal_center
+    window.close()
+
+def test_task_dialog_selects_multiple_goals_and_edit_restores_checks(
+    qapp, service, goal_service
+):
+    first = _create_goal(goal_service, "关联一", GoalType.MONTH, 20)
+    second = _create_goal(goal_service, "关联二", GoalType.WEEK, 7)
+    goal_service.complete_goal(first.id)
+    goal_service.archive_goal(second.id)
+
+    create_dialog = TaskDialog(service)
+    assert create_dialog._goal_list.count() == 2
+    for index in range(create_dialog._goal_list.count()):
+        create_dialog._goal_list.item(index).setCheckState(Qt.CheckState.Checked)
+    create_dialog._title_edit.setText("多目标任务")
+    create_dialog._on_save()
+
+    task = service.list_tasks()[0]
+    assert {goal.id for goal in service.get_linked_goals(task.id)} == {
+        first.id, second.id
+    }
+    edit_dialog = TaskDialog(service, task=task)
+    assert set(edit_dialog.selected_goal_ids()) == {first.id, second.id}
+    option_text = " ".join(
+        edit_dialog._goal_list.item(index).text()
+        for index in range(edit_dialog._goal_list.count())
+    )
+    assert "已完成" in option_text
+    assert "已归档" in option_text
+
+
+def test_overview_goal_summary_refreshes_after_unlink(qapp, service, goal_service):
+    first = _create_goal(goal_service, "第一目标", GoalType.MONTH, 20)
+    second = _create_goal(goal_service, "第二目标", GoalType.WEEK, 7)
+    task = service.create_task(
+        "摘要任务", date.today(), goal_ids=[first.id, second.id]
+    )
+    page = TaskOverviewPage(service)
+    assert page._table.item(0, 2).text() == "第一目标 +1"
+    tooltip = page._table.item(0, 2).toolTip()
+    assert "第一目标" in tooltip and "第二目标" in tooltip
+
+    service.replace_task_goals(task.id, [])
+    page.refresh()
+    assert page._table.item(0, 2).text() == "—"
+
+
+def test_goal_center_stats_and_linked_task_dialog(qapp, service, goal_service):
+    goal = _create_goal(goal_service, "统计 UI", GoalType.MONTH, 20)
+    pending = service.create_task(
+        "待办", date.today() + timedelta(days=2), goal_ids=[goal.id]
+    )
+    completed = service.create_task(
+        "完成", date.today() + timedelta(days=1), goal_ids=[goal.id]
+    )
+    service.complete_task(completed.id)
+
+    page = GoalCenterPage(goal_service)
+    stats_text = page._table.item(0, 6).text()
+    assert "共 2" in stats_text
+    assert "完成 1" in stats_text
+    assert "未完成 1" in stats_text
+    page._table.selectRow(0)
+    assert page._view_tasks_button.isEnabled()
+
+    detail = LinkedTasksDialog(goal_service, goal)
+    assert detail._table.rowCount() == 2
+    assert detail._table.item(0, 0).text() == "完成"
+    assert detail._tasks[0].id == completed.id
+    assert detail._tasks[1].id == pending.id
+
+
+def test_goal_center_stats_refresh_after_task_state_change(
+    qapp, service, goal_service
+):
+    goal = _create_goal(goal_service, "动态统计", GoalType.MONTH, 20)
+    task = service.create_task(
+        "状态变化", date.today() + timedelta(days=2), goal_ids=[goal.id]
+    )
+    page = GoalCenterPage(goal_service)
+    assert "完成 0" in page._table.item(0, 6).text()
+    service.complete_task(task.id)
+    page.refresh()
+    assert "完成 1" in page._table.item(0, 6).text()
+
+
+def test_dashboard_goal_link_progress_summary(qapp, service, goal_service):
+    goal = _create_goal(goal_service, "首页关联", GoalType.MONTH, 20, 35)
+    service.create_task(
+        "首页待办", date.today() + timedelta(days=2), goal_ids=[goal.id]
+    )
+    completed = service.create_task(
+        "首页完成", date.today() + timedelta(days=1), goal_ids=[goal.id]
+    )
+    service.complete_task(completed.id)
+    page = DashboardPage(service, goal_service)
+    page.refresh()
+    row = page._goal_layout.itemAt(0).widget()
+    texts = {label.text() for label in row.findChildren(QLabel)}
+    assert "关联任务完成 1 / 2" in texts
+    assert goal_service.get_goal(goal.id).progress == 35
+
+
+def test_linked_task_navigation_goes_to_overview(qapp, service, goal_service):
+    window = MainWindow(service, goal_service)
+    window._goal_center.view_tasks_requested.emit()
+    assert window._nav.currentRow() == 1
+    assert window._stack.currentWidget() is window._overview
     window.close()

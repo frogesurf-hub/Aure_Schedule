@@ -126,6 +126,27 @@ _CREATE_GOALS_END_DATE_INDEX = """
 CREATE INDEX IF NOT EXISTS idx_goals_end_date ON goals(end_date)
 """
 
+_CREATE_TASK_GOAL_LINKS_TABLE = """
+CREATE TABLE IF NOT EXISTS task_goal_links (
+    task_id INTEGER NOT NULL,
+    goal_id INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (task_id, goal_id),
+    FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE,
+    FOREIGN KEY (goal_id) REFERENCES goals(id) ON DELETE CASCADE
+)
+"""
+
+_CREATE_TASK_GOAL_LINKS_TASK_INDEX = """
+CREATE INDEX IF NOT EXISTS idx_task_goal_links_task_id
+ON task_goal_links(task_id)
+"""
+
+_CREATE_TASK_GOAL_LINKS_GOAL_INDEX = """
+CREATE INDEX IF NOT EXISTS idx_task_goal_links_goal_id
+ON task_goal_links(goal_id)
+"""
+
 
 @dataclass(frozen=True)
 class Migration:
@@ -162,6 +183,15 @@ MIGRATIONS: tuple[Migration, ...] = (
             _CREATE_GOALS_TYPE_INDEX,
             _CREATE_GOALS_STATUS_INDEX,
             _CREATE_GOALS_END_DATE_INDEX,
+        ),
+    ),
+    Migration(
+        version=4,
+        description="增加任务与目标多对多关联",
+        statements=(
+            _CREATE_TASK_GOAL_LINKS_TABLE,
+            _CREATE_TASK_GOAL_LINKS_TASK_INDEX,
+            _CREATE_TASK_GOAL_LINKS_GOAL_INDEX,
         ),
     ),
 )

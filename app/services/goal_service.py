@@ -5,7 +5,12 @@ from collections.abc import Callable
 from datetime import date, datetime
 
 from app.database.repositories.goal_repository import GoalRepository
+from app.database.repositories.task_goal_link_repository import (
+    TaskGoalLinkRepository,
+)
 from app.models.goal import Goal, GoalSortKey, GoalStatus, GoalType
+from app.models.task import Task, TaskViewStatus
+from app.models.task_goal_link import GoalTaskStats
 from app.utils.logger import get_logger
 
 logger = get_logger("services.goal_service")
@@ -96,12 +101,17 @@ class GoalService:
         self,
         repository: GoalRepository,
         clock: Callable[[], datetime] | None = None,
+        link_repository: TaskGoalLinkRepository | None = None,
     ):
         self._repo = repository
         self._clock = clock or _system_now
+        self._link_repo = link_repository
 
     def _now(self, supplied: datetime | None = None) -> datetime:
         return (supplied or self._clock()).replace(microsecond=0)
+
+    def current_time(self) -> datetime:
+        return self._now()
 
     def create_goal(
         self,
@@ -221,6 +231,59 @@ class GoalService:
 
     def get_goal(self, goal_id: int) -> Goal | None:
         return self._repo.get(goal_id)
+
+    def get_linked_tasks(self, goal_id: int) -> list[Task]:
+        self._must_get(goal_id)
+        if self._link_repo is None:
+            return []
+        return self._link_repo.list_tasks_for_goal(goal_id)
+
+    def get_task_stats(
+        self, goal_id: int, now: datetime | None = None
+    ) -> GoalTaskStats:
+        self._must_get(goal_id)
+        tasks = (
+            self._link_repo.list_tasks_for_goal(goal_id)
+            if self._link_repo is not None else []
+        )
+        return self._build_task_stats(goal_id, tasks, self._now(now))
+
+    def get_task_stats_for_goals(
+        self, goal_ids, now: datetime | None = None
+    ) -> dict[int, GoalTaskStats]:
+        ids = tuple(dict.fromkeys(int(goal_id) for goal_id in goal_ids))
+        task_map = (
+            self._link_repo.list_tasks_for_goals(ids)
+            if self._link_repo is not None else {goal_id: [] for goal_id in ids}
+        )
+        current = self._now(now)
+        return {
+            goal_id: self._build_task_stats(
+                goal_id, task_map.get(goal_id, []), current
+            )
+            for goal_id in ids
+        }
+
+    @staticmethod
+    def _build_task_stats(
+        goal_id: int, tasks: list[Task], now: datetime
+    ) -> GoalTaskStats:
+        counts = {
+            TaskViewStatus.COMPLETED: 0,
+            TaskViewStatus.OVERDUE: 0,
+            TaskViewStatus.DELAYED: 0,
+            TaskViewStatus.INCOMPLETE: 0,
+        }
+        for task in tasks:
+            counts[task.view_status(now)] += 1
+        return GoalTaskStats(
+            goal_id=goal_id,
+            total=len(tasks),
+            completed=counts[TaskViewStatus.COMPLETED],
+            overdue=counts[TaskViewStatus.OVERDUE],
+            delayed=counts[TaskViewStatus.DELAYED],
+            pending=counts[TaskViewStatus.INCOMPLETE],
+        )
 
     def list_goals(
         self,
