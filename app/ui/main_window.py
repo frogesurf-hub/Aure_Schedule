@@ -17,8 +17,10 @@ from PySide6.QtWidgets import (
 )
 
 from app import __version__
+from app.services.goal_service import GoalService
 from app.services.task_service import TaskService
 from app.ui.pages.dashboard_page import DashboardPage
+from app.ui.pages.goal_center_page import GoalCenterPage
 from app.ui.pages.placeholder_page import PlaceholderPage
 from app.ui.pages.task_overview_page import TaskOverviewPage
 
@@ -60,9 +62,10 @@ class NavSidebar(QFrame):
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, service: TaskService):
+    def __init__(self, service: TaskService, goal_service: GoalService):
         super().__init__()
         self._service = service
+        self._goal_service = goal_service
         self.setWindowTitle("Space_Schedule")
         self.resize(1160, 740)
         self.setMinimumSize(980, 620)
@@ -75,11 +78,14 @@ class MainWindow(QMainWindow):
         root.addWidget(self._build_sidebar())
 
         self._stack = QStackedWidget()
-        self._dashboard = DashboardPage(service)
+        self._dashboard = DashboardPage(service, goal_service)
         self._overview = TaskOverviewPage(service)
+        self._goal_center = GoalCenterPage(goal_service)
         self._stack.addWidget(self._dashboard)
         self._stack.addWidget(self._overview)
-        for name in NAV_ITEMS[2:]:
+        self._stack.addWidget(PlaceholderPage(NAV_ITEMS[2]))
+        self._stack.addWidget(self._goal_center)
+        for name in NAV_ITEMS[4:]:
             self._stack.addWidget(PlaceholderPage(name))
         root.addWidget(self._stack, 1)
 
@@ -88,6 +94,10 @@ class MainWindow(QMainWindow):
         self._dashboard.view_all_requested.connect(
             lambda: self._nav.setCurrentRow(1)
         )
+        self._dashboard.view_goals_requested.connect(
+            lambda: self._nav.setCurrentRow(3)
+        )
+        self._goal_center.goals_changed.connect(self._dashboard.refresh)
         self._nav.currentRowChanged.connect(self._on_nav_changed)
         self._nav.setCurrentRow(0)
 

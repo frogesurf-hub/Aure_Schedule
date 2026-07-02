@@ -13,10 +13,14 @@ from datetime import date, timedelta
 import pytest
 from PySide6.QtWidgets import QApplication
 
+from app.models.goal import GoalStatus, GoalType
+
+from app.ui.dialogs.goal_dialog import GoalDialog
 from app.ui.dialogs.postpone_dialog import PostponeDialog
 from app.ui.dialogs.task_dialog import TaskDialog
 from app.ui.main_window import MainWindow, NAV_ITEMS
 from app.ui.pages.dashboard_page import DashboardPage
+from app.ui.pages.goal_center_page import GoalCenterPage
 from app.ui.pages.task_overview_page import TaskOverviewPage
 
 
@@ -26,7 +30,7 @@ def qapp():
     yield app
 
 
-def test_main_window_all_pages(qapp, service):
+def test_main_window_all_pages(qapp, service, goal_service):
     today = date.today()
     service.create_task("今日任务", due_date=today, importance=5)
     service.create_task(
@@ -35,7 +39,7 @@ def test_main_window_all_pages(qapp, service):
     done = service.create_task("完成的任务", due_date=today)
     service.complete_task(done.id)
 
-    window = MainWindow(service)
+    window = MainWindow(service, goal_service)
     assert window._stack.count() == len(NAV_ITEMS)
 
     for row in range(len(NAV_ITEMS)):
@@ -220,11 +224,11 @@ def test_overview_postpone_refreshes_active_filters(qapp, service):
     assert "已延期再延期" in _visible_titles(page)
 
 
-def test_dashboard_overdue_region(qapp, service):
+def test_dashboard_overdue_region(qapp, service, goal_service):
     today = date.today()
     overdue = service.create_task("首页逾期", due_date=today - timedelta(days=1))
     service.create_task("首页未来", due_date=today + timedelta(days=2))
-    page = DashboardPage(service)
+    page = DashboardPage(service, goal_service)
     page.refresh()
     assert [task.id for task in page._overdue_tasks] == [overdue.id]
     assert page._overdue_count_label.text() == "共 1 项"
@@ -237,3 +241,117 @@ def test_postpone_dialog_builds_and_preserves_time(qapp, service):
     dialog = PostponeDialog(service, task)
     assert dialog.windowTitle() == "延期任务"
     assert dialog._date_edit.minimumDate() > dialog._date_edit.date().addDays(-1)
+
+def _visible_goal_titles(page: GoalCenterPage) -> list[str]:
+    return [
+        page._table.item(row, 2).text()
+        for row in range(page._table.rowCount())
+    ]
+
+
+def _create_goal(goal_service, title, goal_type, days, progress=0):
+    today = date.today()
+    return goal_service.create_goal(
+        title=title,
+        goal_type=goal_type,
+        start_date=today,
+        end_date=today + timedelta(days=days),
+        progress=progress,
+    )
+
+
+def test_goal_center_loads_and_refreshes_after_create(qapp, goal_service):
+    page = GoalCenterPage(goal_service)
+    assert page._table.rowCount() == 0
+    _create_goal(goal_service, "新建后的目标", GoalType.MONTH, 20)
+    page.refresh()
+    assert _visible_goal_titles(page) == ["新建后的目标"]
+
+
+def test_goal_center_type_status_filters(qapp, goal_service):
+    _create_goal(goal_service, "年目标", GoalType.YEAR, 100)
+    week = _create_goal(goal_service, "周目标", GoalType.WEEK, 7)
+    completed = _create_goal(goal_service, "完成月目标", GoalType.MONTH, 30)
+    archived = _create_goal(goal_service, "归档周目标", GoalType.WEEK, 9)
+    goal_service.complete_goal(completed.id)
+    goal_service.archive_goal(archived.id)
+    page = GoalCenterPage(goal_service)
+
+    page._type_combo.setCurrentIndex(4)
+    assert set(_visible_goal_titles(page)) == {"周目标", "归档周目标"}
+    page._status_combo.setCurrentIndex(1)
+    assert _visible_goal_titles(page) == ["周目标"]
+    page._type_combo.setCurrentIndex(0)
+    page._status_combo.setCurrentIndex(2)
+    assert _visible_goal_titles(page) == ["完成月目标"]
+    page._status_combo.setCurrentIndex(3)
+    assert _visible_goal_titles(page) == ["归档周目标"]
+    assert week.status is GoalStatus.ACTIVE
+
+
+def test_goal_center_sort_with_filter(qapp, goal_service):
+    _create_goal(goal_service, "低进度", GoalType.MONTH, 20, 10)
+    _create_goal(goal_service, "高进度", GoalType.MONTH, 10, 90)
+    done = _create_goal(goal_service, "已完成", GoalType.MONTH, 5, 20)
+    goal_service.complete_goal(done.id)
+    page = GoalCenterPage(goal_service)
+    page._status_combo.setCurrentIndex(1)
+    page._sort_combo.setCurrentIndex(2)
+    assert _visible_goal_titles(page) == ["高进度", "低进度"]
+    page._direction_button.click()
+    assert _visible_goal_titles(page) == ["低进度", "高进度"]
+    assert "已完成" not in _visible_goal_titles(page)
+
+
+def test_goal_action_buttons_match_status(qapp, goal_service):
+    active = _create_goal(goal_service, "操作目标", GoalType.MONTH, 10)
+    page = GoalCenterPage(goal_service)
+    page._table.selectRow(0)
+    assert page._complete_button.isEnabled()
+    assert page._archive_button.isEnabled()
+    assert not page._reopen_button.isEnabled()
+    assert not page._restore_button.isEnabled()
+
+    goal_service.complete_goal(active.id)
+    page.refresh()
+    page._table.selectRow(0)
+    assert page._reopen_button.isEnabled()
+    assert not page._complete_button.isEnabled()
+
+    goal_service.archive_goal(active.id)
+    page.refresh()
+    page._table.selectRow(0)
+    assert page._restore_button.isEnabled()
+    assert not page._archive_button.isEnabled()
+
+
+def test_dashboard_active_goal_overview(qapp, service, goal_service):
+    active = _create_goal(goal_service, "首页进行中", GoalType.WEEK, 7, 35)
+    completed = _create_goal(goal_service, "首页已完成", GoalType.MONTH, 20)
+    archived = _create_goal(goal_service, "首页已归档", GoalType.YEAR, 200)
+    goal_service.complete_goal(completed.id)
+    goal_service.archive_goal(archived.id)
+    page = DashboardPage(service, goal_service)
+    page.refresh()
+    assert [goal.id for goal in page._goal_overview] == [active.id]
+    assert page._goal_count_label.text() == "显示 1 项"
+
+
+def test_goal_dialog_builds_for_create_and_edit(qapp, goal_service):
+    goal = _create_goal(goal_service, "编辑目标", GoalType.SEMESTER, 90, 42)
+    create_dialog = GoalDialog(goal_service)
+    assert create_dialog.windowTitle() == "新建目标"
+    assert create_dialog._progress_spin.value() == 0
+    edit_dialog = GoalDialog(goal_service, goal)
+    assert edit_dialog.windowTitle() == "编辑目标"
+    assert edit_dialog._title_edit.text() == "编辑目标"
+    assert edit_dialog._type_combo.currentData() == GoalType.SEMESTER.value
+    assert edit_dialog._progress_spin.value() == 42
+
+
+def test_dashboard_goal_navigation_signal(qapp, service, goal_service):
+    window = MainWindow(service, goal_service)
+    window._dashboard.view_goals_requested.emit()
+    assert window._nav.currentRow() == 3
+    assert window._stack.currentWidget() is window._goal_center
+    window.close()

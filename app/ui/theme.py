@@ -70,7 +70,12 @@ QFrame#overdueRow {
     background-color: rgba(98, 39, 53, 0.22);
     border: none; border-bottom: 1px solid #52303E;
 }
-QFrame#upcomingRow { background: transparent; border: none; border-bottom: 1px solid #1B2438; }
+QFrame#upcomingRow, QFrame#goalOverviewRow {
+    background: transparent; border: none; border-bottom: 1px solid #1B2438;
+}
+#goalTypeLabel {
+    color: #AAB4E8; font-size: 12px; font-weight: 600;
+}
 QGroupBox {
     border: 1px solid @cardBorder; border-radius: 9px;
     margin-top: 10px; padding: 12px 8px 8px 8px; color: @muted;

@@ -5,7 +5,9 @@ import pytest
 
 from app.database.connection import Database
 from app.database.migrations import apply_migrations
+from app.database.repositories.goal_repository import GoalRepository
 from app.database.repositories.task_repository import TaskRepository
+from app.services.goal_service import GoalService
 from app.services.task_service import TaskService
 
 
@@ -26,3 +28,13 @@ def repository(db):
 @pytest.fixture
 def service(repository):
     return TaskService(repository)
+
+
+@pytest.fixture
+def goal_repository(db):
+    return GoalRepository(db)
+
+
+@pytest.fixture
+def goal_service(goal_repository):
+    return GoalService(goal_repository)
