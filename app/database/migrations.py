@@ -92,6 +92,40 @@ CREATE INDEX IF NOT EXISTS idx_task_overdue_open
 ON task_overdue_events(task_id, resolved_at)
 """
 
+_CREATE_GOALS_TABLE = """
+CREATE TABLE IF NOT EXISTS goals (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    title           TEXT NOT NULL,
+    description     TEXT NOT NULL DEFAULT '',
+    goal_type       TEXT NOT NULL
+                    CHECK (goal_type IN ('year', 'semester', 'month', 'week')),
+    start_date      TEXT NOT NULL,
+    end_date        TEXT NOT NULL,
+    progress        INTEGER NOT NULL DEFAULT 0
+                    CHECK (progress BETWEEN 0 AND 100),
+    status          TEXT NOT NULL DEFAULT 'active'
+                    CHECK (status IN ('active', 'completed', 'archived')),
+    completion_note TEXT NOT NULL DEFAULT '',
+    created_at      TEXT NOT NULL,
+    updated_at      TEXT NOT NULL,
+    completed_at    TEXT,
+    archived_at     TEXT,
+    CHECK (start_date <= end_date)
+)
+"""
+
+_CREATE_GOALS_TYPE_INDEX = """
+CREATE INDEX IF NOT EXISTS idx_goals_type ON goals(goal_type)
+"""
+
+_CREATE_GOALS_STATUS_INDEX = """
+CREATE INDEX IF NOT EXISTS idx_goals_status ON goals(status)
+"""
+
+_CREATE_GOALS_END_DATE_INDEX = """
+CREATE INDEX IF NOT EXISTS idx_goals_end_date ON goals(end_date)
+"""
+
 
 @dataclass(frozen=True)
 class Migration:
@@ -118,6 +152,16 @@ MIGRATIONS: tuple[Migration, ...] = (
             _CREATE_OVERDUE_EVENTS_TABLE,
             _CREATE_OVERDUE_UNIQUE_INDEX,
             _CREATE_OVERDUE_OPEN_INDEX,
+        ),
+    ),
+    Migration(
+        version=3,
+        description="创建目标中心数据表",
+        statements=(
+            _CREATE_GOALS_TABLE,
+            _CREATE_GOALS_TYPE_INDEX,
+            _CREATE_GOALS_STATUS_INDEX,
+            _CREATE_GOALS_END_DATE_INDEX,
         ),
     ),
 )

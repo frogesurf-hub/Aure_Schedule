@@ -15,7 +15,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.models.goal import GOAL_TYPE_LABELS, Goal
 from app.models.task import Task, importance_label, importance_stars
+from app.services.goal_service import GoalService
 from app.services.task_service import TaskService
 from app.ui.dialogs.task_dialog import TaskDialog
 
@@ -32,11 +34,19 @@ def overdue_duration_text(task: Task, now: datetime) -> str:
 
 class DashboardPage(QWidget):
     view_all_requested = Signal()
+    view_goals_requested = Signal()
 
-    def __init__(self, service: TaskService, parent: QWidget | None = None):
+    def __init__(
+        self,
+        service: TaskService,
+        goal_service: GoalService,
+        parent: QWidget | None = None,
+    ):
         super().__init__(parent)
         self._service = service
+        self._goal_service = goal_service
         self._overdue_tasks: list[Task] = []
+        self._goal_overview: list[Goal] = []
         self._build_ui()
 
     def _build_ui(self) -> None:
@@ -72,6 +82,31 @@ class DashboardPage(QWidget):
         stats_row.addWidget(completed_card, 1)
         stats_row.addWidget(self._make_progress_card(), 1)
         layout.addLayout(stats_row)
+
+        goal_section = QFrame()
+        goal_section.setObjectName("card")
+        goal_box = QVBoxLayout(goal_section)
+        goal_box.setContentsMargins(18, 14, 18, 10)
+        goal_box.setSpacing(6)
+        goal_header = QHBoxLayout()
+        goal_title = QLabel("当前目标")
+        goal_title.setObjectName("sectionTitle")
+        self._goal_count_label = QLabel()
+        self._goal_count_label.setObjectName("faintLabel")
+        view_goals = QPushButton("查看目标中心")
+        view_goals.clicked.connect(self.view_goals_requested.emit)
+        goal_header.addWidget(goal_title)
+        goal_header.addStretch(1)
+        goal_header.addWidget(self._goal_count_label)
+        goal_header.addWidget(view_goals)
+        goal_box.addLayout(goal_header)
+        goal_container = QWidget()
+        self._goal_layout = QVBoxLayout(goal_container)
+        self._goal_layout.setContentsMargins(0, 0, 0, 0)
+        self._goal_layout.setSpacing(0)
+        self._goal_layout.addStretch(1)
+        goal_box.addWidget(goal_container)
+        layout.addWidget(goal_section)
 
         overdue_section = QFrame()
         overdue_section.setObjectName("overdueCard")
@@ -175,6 +210,7 @@ class DashboardPage(QWidget):
             self._progress_caption.setText(
                 f"今日完成进度 · {summary.today_completed}/{summary.today_total}"
             )
+        self._rebuild_goals(self._goal_service.get_active_overview(3))
         self._rebuild_overdue(summary.overdue, summary.generated_at)
         self._rebuild_upcoming(summary.upcoming)
 
@@ -185,6 +221,48 @@ class DashboardPage(QWidget):
             widget = item.widget()
             if widget is not None:
                 widget.deleteLater()
+
+    def _rebuild_goals(self, goals: list[Goal]) -> None:
+        self._clear_rows(self._goal_layout)
+        self._goal_overview = goals
+        if not goals:
+            self._goal_count_label.setText("")
+            empty = QLabel("暂无进行中目标，慢慢确定下一段航向。")
+            empty.setObjectName("emptyLabel")
+            empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            empty.setContentsMargins(0, 10, 0, 10)
+            self._goal_layout.insertWidget(0, empty)
+            return
+        self._goal_count_label.setText(f"显示 {len(goals)} 项")
+        for index, goal in enumerate(goals):
+            self._goal_layout.insertWidget(index, self._make_goal_row(goal))
+
+    def _make_goal_row(self, goal: Goal) -> QFrame:
+        row = QFrame()
+        row.setObjectName("goalOverviewRow")
+        box = QHBoxLayout(row)
+        box.setContentsMargins(4, 7, 4, 7)
+        box.setSpacing(10)
+        goal_type = QLabel(GOAL_TYPE_LABELS[goal.goal_type])
+        goal_type.setObjectName("goalTypeLabel")
+        goal_type.setMinimumWidth(105)
+        title = QLabel(goal.title)
+        progress = QProgressBar()
+        progress.setRange(0, 100)
+        progress.setValue(goal.progress)
+        progress.setTextVisible(False)
+        progress.setFixedWidth(150)
+        percent = QLabel(f"{goal.progress}%")
+        percent.setObjectName("mutedLabel")
+        percent.setMinimumWidth(38)
+        end_date = QLabel(f"至 {goal.end_date.isoformat()}")
+        end_date.setObjectName("mutedLabel")
+        box.addWidget(goal_type)
+        box.addWidget(title, 1)
+        box.addWidget(progress)
+        box.addWidget(percent)
+        box.addWidget(end_date)
+        return row
 
     def _rebuild_overdue(self, tasks: list[Task], now: datetime) -> None:
         self._clear_rows(self._overdue_layout)
