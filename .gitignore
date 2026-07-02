@@ -1,0 +1,31 @@
+﻿# Python virtual environment
+.venv/
+
+# Python cache and test cache
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Local runtime files
+*.db
+*.sqlite
+*.sqlite3
+logs/
+backups/
+exports/
+.env
+
+# Build artifacts
+build/
+dist/
+*.spec
+
+# Operating system files
+Thumbs.db
+.DS_Store
+
+# VS Code
+.vscode/*
+!.vscode/settings.json
