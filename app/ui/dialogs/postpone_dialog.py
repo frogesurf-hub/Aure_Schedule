@@ -1,4 +1,4 @@
-"""任务延期确认对话框。"""
+﻿"""任务延期确认对话框。"""
 from __future__ import annotations
 
 from datetime import timedelta
@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 from app.database.connection import DatabaseError
 from app.models.task import Task
 from app.services.task_service import TaskService, TaskServiceError
+from app.ui.scaling import spx
 
 
 class PostponeDialog(QDialog):
@@ -33,7 +34,7 @@ class PostponeDialog(QDialog):
         self._task = task
         self.setWindowTitle("延期任务")
         self.setModal(True)
-        self.setMinimumWidth(420)
+        self.setMinimumWidth(spx(420))
         self._build_ui()
 
     def _build_ui(self) -> None:

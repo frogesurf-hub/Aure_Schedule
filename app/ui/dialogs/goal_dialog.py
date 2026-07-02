@@ -1,4 +1,4 @@
-"""目标创建 / 编辑对话框。"""
+﻿"""目标创建 / 编辑对话框。"""
 from __future__ import annotations
 
 from PySide6.QtCore import QDate
@@ -24,6 +24,7 @@ from app.services.goal_service import (
     GoalServiceError,
     GoalValidationError,
 )
+from app.ui.scaling import spx
 
 
 class GoalDialog(QDialog):
@@ -38,7 +39,7 @@ class GoalDialog(QDialog):
         self._goal = goal
         self.setWindowTitle("编辑目标" if goal else "新建目标")
         self.setModal(True)
-        self.setMinimumWidth(500)
+        self.setMinimumWidth(spx(500))
         self._build_ui()
         if goal is not None:
             self._load_goal(goal)
@@ -57,7 +58,7 @@ class GoalDialog(QDialog):
 
         self._description_edit = QTextEdit()
         self._description_edit.setPlaceholderText("目标描述（可选）")
-        self._description_edit.setFixedHeight(80)
+        self._description_edit.setFixedHeight(spx(80))
         form.addRow("描述", self._description_edit)
 
         self._type_combo = QComboBox()
@@ -85,7 +86,7 @@ class GoalDialog(QDialog):
 
         self._note_edit = QTextEdit()
         self._note_edit.setPlaceholderText("完成备注（可选）")
-        self._note_edit.setFixedHeight(70)
+        self._note_edit.setFixedHeight(spx(70))
         form.addRow("完成备注", self._note_edit)
         layout.addLayout(form)
 

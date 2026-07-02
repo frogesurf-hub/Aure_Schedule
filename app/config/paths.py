@@ -10,6 +10,7 @@ from pathlib import Path
 
 APP_DIR_NAME = "Space_Schedule"
 DATABASE_FILE_NAME = "space_schedule.db"
+SETTINGS_FILE_NAME = "settings.json"
 
 
 def get_appdata_root() -> Path:
@@ -37,7 +38,17 @@ def get_database_path() -> Path:
     return get_data_dir() / DATABASE_FILE_NAME
 
 
+def get_settings_dir() -> Path:
+    return get_user_data_dir() / "settings"
+
+
+def get_settings_file_path() -> Path:
+    return get_settings_dir() / SETTINGS_FILE_NAME
+
+
 def ensure_directories() -> None:
-    """创建 v0.1 需要的全部用户数据目录，可重复调用。"""
-    for directory in (get_user_data_dir(), get_data_dir(), get_logs_dir()):
+    """创建全部用户数据目录，可重复调用。"""
+    for directory in (
+        get_user_data_dir(), get_data_dir(), get_logs_dir(), get_settings_dir()
+    ):
         directory.mkdir(parents=True, exist_ok=True)

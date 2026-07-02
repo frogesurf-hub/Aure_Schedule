@@ -23,6 +23,8 @@ from app.services.goal_service import GoalService
 from app.services.task_dependency_service import TaskDependencyService
 from app.services.task_service import TaskService
 from app.ui.dialogs.task_dialog import TaskDialog
+from app.ui.scaling import UiScaleManager, spx
+from app.ui.widgets.scale_control import UiScaleControl
 
 WEEKDAYS = ("星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日")
 WEEKDAYS_SHORT = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
@@ -45,11 +47,13 @@ class DashboardPage(QWidget):
         goal_service: GoalService,
         parent: QWidget | None = None,
         dependency_service: TaskDependencyService | None = None,
+        scale_manager: UiScaleManager | None = None,
     ):
         super().__init__(parent)
         self._service = service
         self._goal_service = goal_service
         self._dependency_service = dependency_service
+        self._scale_manager = scale_manager
         self._overdue_tasks: list[Task] = []
         self._goal_overview: list[Goal] = []
         self._goal_task_stats: dict[int, GoalTaskStats] = {}
@@ -79,6 +83,9 @@ class DashboardPage(QWidget):
         view_all_btn.clicked.connect(self.view_all_requested.emit)
         header.addWidget(new_btn)
         header.addWidget(view_all_btn)
+        if self._scale_manager is not None:
+            header.addSpacing(10)
+            header.addWidget(UiScaleControl(self._scale_manager))
         layout.addLayout(header)
 
         stats_row = QHBoxLayout()
@@ -131,7 +138,8 @@ class DashboardPage(QWidget):
         overdue_box.addLayout(overdue_header)
         overdue_scroll = QScrollArea()
         overdue_scroll.setWidgetResizable(True)
-        overdue_scroll.setMaximumHeight(150)
+        self._overdue_scroll = overdue_scroll
+        overdue_scroll.setMaximumHeight(spx(150))
         overdue_container = QWidget()
         self._overdue_layout = QVBoxLayout(overdue_container)
         self._overdue_layout.setContentsMargins(0, 0, 0, 0)
@@ -217,6 +225,7 @@ class DashboardPage(QWidget):
             self._progress_caption.setText(
                 f"今日完成进度 · {summary.today_completed}/{summary.today_total}"
             )
+        self._overdue_scroll.setMaximumHeight(spx(150))
         goals = self._goal_service.get_active_overview(3)
         self._goal_task_stats = self._goal_service.get_task_stats_for_goals(
             goal.id for goal in goals
@@ -275,7 +284,7 @@ class DashboardPage(QWidget):
         box.setSpacing(10)
         goal_type = QLabel(GOAL_TYPE_LABELS[goal.goal_type])
         goal_type.setObjectName("goalTypeLabel")
-        goal_type.setMinimumWidth(105)
+        goal_type.setMinimumWidth(spx(105))
         title = QLabel(goal.title)
         progress = QProgressBar()
         progress.setRange(0, 100)
@@ -284,13 +293,13 @@ class DashboardPage(QWidget):
             if stats.total else "暂无关联任务"
         )
         task_summary.setObjectName("mutedLabel")
-        task_summary.setMinimumWidth(145)
+        task_summary.setMinimumWidth(spx(145))
         progress.setValue(goal.progress)
         progress.setTextVisible(False)
-        progress.setFixedWidth(150)
+        progress.setFixedWidth(spx(150))
         percent = QLabel(f"{goal.progress}%")
         percent.setObjectName("mutedLabel")
-        percent.setMinimumWidth(38)
+        percent.setMinimumWidth(spx(38))
         end_date = QLabel(f"至 {goal.end_date.isoformat()}")
         end_date.setObjectName("mutedLabel")
         box.addWidget(goal_type)
@@ -327,7 +336,7 @@ class DashboardPage(QWidget):
             due += f" {task.due_time:%H:%M}"
         due_label = QLabel(due)
         due_label.setObjectName("overdueMeta")
-        due_label.setMinimumWidth(145)
+        due_label.setMinimumWidth(spx(145))
         title = QLabel(task.title)
         duration = QLabel(overdue_duration_text(task, now))
         duration.setObjectName("overdueMeta")
@@ -356,15 +365,18 @@ class DashboardPage(QWidget):
     def _make_task_row(self, task: Task) -> QFrame:
         row = QFrame()
         row.setObjectName("upcomingRow")
+        # 重要性渐进层级：左侧强调条 + 弱背景由 QSS 按该属性渲染；
+        # 即将到期区不含已完成/已逾期任务，状态优先级不受影响。
+        row.setProperty("importanceLevel", str(task.importance))
         box = QHBoxLayout(row)
-        box.setContentsMargins(4, 10, 4, 10)
+        box.setContentsMargins(8, 10, 4, 10)
         box.setSpacing(12)
         date_text = f"{task.due_date:%m-%d} {WEEKDAYS_SHORT[task.due_date.weekday()]}"
         if task.due_time is not None:
             date_text += f" {task.due_time:%H:%M}"
         date_label = QLabel(date_text)
         date_label.setObjectName("mutedLabel")
-        date_label.setMinimumWidth(120)
+        date_label.setMinimumWidth(spx(120))
         title_label = QLabel(task.title)
         importance = QLabel(
             f"{importance_stars(task.importance)} {importance_label(task.importance)}"
