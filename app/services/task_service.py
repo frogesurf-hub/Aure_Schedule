@@ -183,6 +183,7 @@ class TaskService:
         importance=None,
         now: datetime | None = None,
         goal_ids=(),
+        predecessor_ids=None,
     ) -> Task:
         current = self._now(now)
         task = Task(
@@ -198,7 +199,11 @@ class TaskService:
             completed_at=None,
         )
         try:
-            task = self._repo.insert(task, self._normalize_goal_ids(goal_ids))
+            task = self._repo.insert(
+                task,
+                self._normalize_goal_ids(goal_ids),
+                predecessor_ids=predecessor_ids,
+            )
         except ValueError as exc:
             raise TaskValidationError(str(exc)) from None
         logger.info("创建任务 #%s: %s", task.id, task.title)
@@ -214,6 +219,7 @@ class TaskService:
         importance=None,
         now: datetime | None = None,
         goal_ids=None,
+        predecessor_ids=None,
     ) -> Task:
         task = self._must_get(task_id)
         task.title = _normalize_title(title)
@@ -224,7 +230,9 @@ class TaskService:
         task.updated_at = self._now(now)
         try:
             self._repo.update(
-                task, self._normalize_goal_ids(goal_ids, preserve_none=True)
+                task,
+                self._normalize_goal_ids(goal_ids, preserve_none=True),
+                predecessor_ids=predecessor_ids,
             )
         except ValueError as exc:
             raise TaskValidationError(str(exc)) from None

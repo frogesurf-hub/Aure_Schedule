@@ -17,6 +17,9 @@ from app.models.task import (
 )
 
 if TYPE_CHECKING:
+    from app.database.repositories.task_dependency_repository import (
+        TaskDependencyRepository,
+    )
     from app.database.repositories.task_goal_link_repository import (
         TaskGoalLinkRepository,
     )
@@ -177,11 +180,22 @@ class TaskRepository:
         self,
         db: Database,
         link_repository: "TaskGoalLinkRepository | None" = None,
+        dependency_repository: "TaskDependencyRepository | None" = None,
     ):
         self._db = db
         self._link_repo = link_repository
+        self._dependency_repo = dependency_repository
 
-    def insert(self, task: Task, goal_ids=()) -> Task:
+    def _replace_dependencies_in_transaction(
+        self, conn: Connection, task_id: int, predecessor_ids, timestamp: datetime
+    ) -> None:
+        if self._dependency_repo is None:
+            raise ValueError("任务依赖仓储尚未配置。")
+        self._dependency_repo.replace_predecessors_in_transaction(
+            conn, task_id, predecessor_ids, timestamp
+        )
+
+    def insert(self, task: Task, goal_ids=(), predecessor_ids=None) -> Task:
         with self._db.transaction() as conn:
             cursor = conn.execute(_INSERT_SQL, _task_params(task))
             task.id = cursor.lastrowid
@@ -191,9 +205,13 @@ class TaskRepository:
                 )
             elif goal_ids:
                 raise ValueError("任务关联仓储尚未配置。")
+            if predecessor_ids is not None:
+                self._replace_dependencies_in_transaction(
+                    conn, task.id, predecessor_ids, task.created_at
+                )
         return task
 
-    def update(self, task: Task, goal_ids=None) -> None:
+    def update(self, task: Task, goal_ids=None, predecessor_ids=None) -> None:
         with self._db.transaction() as conn:
             conn.execute(_UPDATE_SQL, _task_params(task) + (task.id,))
             if goal_ids is not None:
@@ -201,6 +219,10 @@ class TaskRepository:
                     raise ValueError("任务关联仓储尚未配置。")
                 self._link_repo.replace_for_task_in_transaction(
                     conn, task.id, goal_ids, task.updated_at
+                )
+            if predecessor_ids is not None:
+                self._replace_dependencies_in_transaction(
+                    conn, task.id, predecessor_ids, task.updated_at
                 )
 
     def complete(self, task: Task, now: datetime, was_overdue: bool) -> None:

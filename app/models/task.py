@@ -23,6 +23,14 @@ class TaskViewStatus(str, Enum):
     COMPLETED = "completed"
 
 
+TASK_VIEW_STATUS_LABELS: dict[TaskViewStatus, str] = {
+    TaskViewStatus.INCOMPLETE: "未完成",
+    TaskViewStatus.DELAYED: "已延期",
+    TaskViewStatus.OVERDUE: "已逾期",
+    TaskViewStatus.COMPLETED: "已完成",
+}
+
+
 class OverdueResolution(str, Enum):
     COMPLETED = "completed"
     POSTPONED = "postponed"

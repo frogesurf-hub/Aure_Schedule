@@ -18,7 +18,9 @@ from PySide6.QtWidgets import (
 from app.models.goal import GOAL_TYPE_LABELS, Goal
 from app.models.task_goal_link import GoalTaskStats
 from app.models.task import Task, importance_label, importance_stars
+from app.models.task_dependency import TaskDependencySummary
 from app.services.goal_service import GoalService
+from app.services.task_dependency_service import TaskDependencyService
 from app.services.task_service import TaskService
 from app.ui.dialogs.task_dialog import TaskDialog
 
@@ -42,13 +44,16 @@ class DashboardPage(QWidget):
         service: TaskService,
         goal_service: GoalService,
         parent: QWidget | None = None,
+        dependency_service: TaskDependencyService | None = None,
     ):
         super().__init__(parent)
         self._service = service
         self._goal_service = goal_service
+        self._dependency_service = dependency_service
         self._overdue_tasks: list[Task] = []
         self._goal_overview: list[Goal] = []
         self._goal_task_stats: dict[int, GoalTaskStats] = {}
+        self._dependency_summaries: dict[int, TaskDependencySummary] = {}
         self._build_ui()
 
     def _build_ui(self) -> None:
@@ -216,9 +221,26 @@ class DashboardPage(QWidget):
         self._goal_task_stats = self._goal_service.get_task_stats_for_goals(
             goal.id for goal in goals
         )
+        self._dependency_summaries = (
+            self._dependency_service.get_summaries_for_tasks(
+                task.id for task in summary.overdue + summary.upcoming
+            )
+            if self._dependency_service is not None else {}
+        )
         self._rebuild_goals(goals)
         self._rebuild_overdue(summary.overdue, summary.generated_at)
         self._rebuild_upcoming(summary.upcoming)
+
+    def _waiting_badge(self, task: Task) -> QLabel | None:
+        """未完成且有未完成前置任务时返回小型等待提示，否则 None。"""
+        if task.is_completed:
+            return None
+        summary = self._dependency_summaries.get(task.id)
+        if summary is None or not summary.has_pending_predecessors:
+            return None
+        badge = QLabel(f"等待前置 {summary.predecessor_pending}")
+        badge.setObjectName("waitingBadge")
+        return badge
 
     @staticmethod
     def _clear_rows(layout: QVBoxLayout) -> None:
@@ -311,6 +333,9 @@ class DashboardPage(QWidget):
         duration.setObjectName("overdueMeta")
         box.addWidget(due_label)
         box.addWidget(title, 1)
+        badge = self._waiting_badge(task)
+        if badge is not None:
+            box.addWidget(badge)
         box.addWidget(duration)
         return row
 
@@ -347,10 +372,17 @@ class DashboardPage(QWidget):
         importance.setObjectName("sectionTitle" if task.importance >= 4 else "mutedLabel")
         box.addWidget(date_label)
         box.addWidget(title_label, 1)
+        badge = self._waiting_badge(task)
+        if badge is not None:
+            box.addWidget(badge)
         box.addWidget(importance)
         return row
 
     def _on_quick_create(self) -> None:
-        dialog = TaskDialog(self._service, parent=self)
+        dialog = TaskDialog(
+            self._service,
+            parent=self,
+            dependency_service=self._dependency_service,
+        )
         if dialog.exec() == TaskDialog.DialogCode.Accepted:
             self.refresh()

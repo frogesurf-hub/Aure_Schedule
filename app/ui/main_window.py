@@ -62,10 +62,16 @@ class NavSidebar(QFrame):
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, service: TaskService, goal_service: GoalService):
+    def __init__(
+        self,
+        service: TaskService,
+        goal_service: GoalService,
+        dependency_service=None,
+    ):
         super().__init__()
         self._service = service
         self._goal_service = goal_service
+        self._dependency_service = dependency_service
         self.setWindowTitle("Space_Schedule")
         self.resize(1160, 740)
         self.setMinimumSize(980, 620)
@@ -78,8 +84,12 @@ class MainWindow(QMainWindow):
         root.addWidget(self._build_sidebar())
 
         self._stack = QStackedWidget()
-        self._dashboard = DashboardPage(service, goal_service)
-        self._overview = TaskOverviewPage(service)
+        self._dashboard = DashboardPage(
+            service, goal_service, dependency_service=dependency_service
+        )
+        self._overview = TaskOverviewPage(
+            service, dependency_service=dependency_service
+        )
         self._goal_center = GoalCenterPage(goal_service)
         self._stack.addWidget(self._dashboard)
         self._stack.addWidget(self._overview)

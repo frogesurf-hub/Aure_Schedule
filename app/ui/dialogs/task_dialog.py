@@ -23,7 +23,13 @@ from PySide6.QtWidgets import (
 
 from app.database.connection import DatabaseError
 from app.models.goal import GOAL_STATUS_LABELS, GOAL_TYPE_LABELS
-from app.models.task import IMPORTANCE_LABELS, Task
+from app.models.task import (
+    IMPORTANCE_LABELS,
+    TASK_VIEW_STATUS_LABELS,
+    Task,
+    TaskViewStatus,
+)
+from app.services.task_dependency_service import TaskDependencyService
 from app.services.task_service import (
     TaskService,
     TaskServiceError,
@@ -33,22 +39,28 @@ from app.ui.widgets.time_edit import OptionalTimeEdit
 
 
 class TaskDialog(QDialog):
-    """task 为 None 时新建，否则编辑。"""
+    """task 为 None 时新建，否则编辑。
+
+    dependency_service 为 None 时隐藏“前置任务”区域（兼容旧调用方）。
+    """
 
     def __init__(
         self,
         service: TaskService,
         task: Task | None = None,
         parent: QWidget | None = None,
+        dependency_service: TaskDependencyService | None = None,
     ):
         super().__init__(parent)
         self._service = service
+        self._dependency_service = dependency_service
         self._task = task
         self.setWindowTitle("编辑任务" if task else "新建任务")
         self.setModal(True)
         self.setMinimumWidth(500)
         self._build_ui()
         self._load_goal_options(task)
+        self._load_predecessor_options(task)
         if task is not None:
             self._load_task(task)
             self._load_history(task)
@@ -108,6 +120,22 @@ class TaskDialog(QDialog):
         self._goal_list.setAlternatingRowColors(True)
         goals_layout.addWidget(self._goal_list)
         layout.addWidget(goals_group)
+
+        self._predecessor_group = QGroupBox("前置任务")
+        predecessor_layout = QVBoxLayout(self._predecessor_group)
+        predecessor_layout.setContentsMargins(10, 14, 10, 10)
+        predecessor_hint = QLabel(
+            "可多选；不能选择当前任务自身，也不允许形成循环依赖。"
+        )
+        predecessor_hint.setObjectName("mutedLabel")
+        predecessor_layout.addWidget(predecessor_hint)
+        self._predecessor_list = QListWidget()
+        self._predecessor_list.setObjectName("taskPredecessorList")
+        self._predecessor_list.setMaximumHeight(138)
+        self._predecessor_list.setAlternatingRowColors(True)
+        predecessor_layout.addWidget(self._predecessor_list)
+        self._predecessor_group.setVisible(self._dependency_service is not None)
+        layout.addWidget(self._predecessor_group)
 
         self._history_group = QGroupBox("历史信息")
         history_form = QFormLayout(self._history_group)
@@ -186,6 +214,58 @@ class TaskDialog(QDialog):
             and self._goal_list.item(index).checkState() is Qt.CheckState.Checked
         ]
 
+    def _load_predecessor_options(self, task: Task | None) -> None:
+        if self._dependency_service is None:
+            return
+        selected = (
+            {item.id for item in self._dependency_service.list_predecessors(task.id)}
+            if task is not None else set()
+        )
+        candidates = self._dependency_service.list_candidate_predecessors(
+            exclude_task_id=task.id if task is not None else None
+        )
+        if not candidates:
+            item = QListWidgetItem("暂无其他任务可作为前置任务。")
+            item.setFlags(Qt.ItemFlag.NoItemFlags)
+            self._predecessor_list.addItem(item)
+            return
+        now = self._service.current_time()
+        for candidate in candidates:
+            status = candidate.view_status(now)
+            due_text = candidate.due_date.isoformat()
+            if candidate.due_time is not None:
+                due_text += f" {candidate.due_time:%H:%M}"
+            extra = (
+                " · 曾延期"
+                if candidate.has_been_delayed
+                and status is not TaskViewStatus.DELAYED
+                else ""
+            )
+            text = (
+                f"{candidate.title}  "
+                f"[{TASK_VIEW_STATUS_LABELS[status]} · 截止 {due_text}{extra}]"
+            )
+            item = QListWidgetItem(text)
+            item.setData(Qt.ItemDataRole.UserRole, candidate.id)
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(
+                Qt.CheckState.Checked if candidate.id in selected
+                else Qt.CheckState.Unchecked
+            )
+            self._predecessor_list.addItem(item)
+
+    def selected_predecessor_ids(self) -> list[int]:
+        if self._dependency_service is None:
+            return []
+        return [
+            int(self._predecessor_list.item(index).data(Qt.ItemDataRole.UserRole))
+            for index in range(self._predecessor_list.count())
+            if self._predecessor_list.item(index).data(Qt.ItemDataRole.UserRole)
+            is not None
+            and self._predecessor_list.item(index).checkState()
+            is Qt.CheckState.Checked
+        ]
+
     def _load_history(self, task: Task) -> None:
         self._original_date.setText(
             task.original_due_date.isoformat() if task.original_due_date else "—"
@@ -223,6 +303,10 @@ class TaskDialog(QDialog):
         )
         importance = self._importance_combo.currentData()
         goal_ids = self.selected_goal_ids()
+        predecessor_ids = (
+            self.selected_predecessor_ids()
+            if self._dependency_service is not None else None
+        )
         try:
             if self._task is None:
                 self._service.create_task(
@@ -232,6 +316,7 @@ class TaskDialog(QDialog):
                     goal_ids=goal_ids,
                     due_time=due_time,
                     importance=importance,
+                    predecessor_ids=predecessor_ids,
                 )
             else:
                 self._service.update_task(
@@ -242,6 +327,7 @@ class TaskDialog(QDialog):
                     goal_ids=goal_ids,
                     due_time=due_time,
                     importance=importance,
+                    predecessor_ids=predecessor_ids,
                 )
         except TaskValidationError as exc:
             QMessageBox.warning(self, "无法保存", str(exc))
