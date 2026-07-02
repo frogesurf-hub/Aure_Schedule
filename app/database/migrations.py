@@ -147,6 +147,28 @@ CREATE INDEX IF NOT EXISTS idx_task_goal_links_goal_id
 ON task_goal_links(goal_id)
 """
 
+_CREATE_TASK_DEPENDENCIES_TABLE = """
+CREATE TABLE IF NOT EXISTS task_dependencies (
+    predecessor_task_id INTEGER NOT NULL,
+    successor_task_id   INTEGER NOT NULL,
+    created_at          TEXT NOT NULL,
+    PRIMARY KEY (predecessor_task_id, successor_task_id),
+    CHECK (predecessor_task_id <> successor_task_id),
+    FOREIGN KEY (predecessor_task_id) REFERENCES tasks(id) ON DELETE CASCADE,
+    FOREIGN KEY (successor_task_id) REFERENCES tasks(id) ON DELETE CASCADE
+)
+"""
+
+_CREATE_TASK_DEPENDENCIES_PRED_INDEX = """
+CREATE INDEX IF NOT EXISTS idx_task_dependencies_predecessor
+ON task_dependencies(predecessor_task_id)
+"""
+
+_CREATE_TASK_DEPENDENCIES_SUCC_INDEX = """
+CREATE INDEX IF NOT EXISTS idx_task_dependencies_successor
+ON task_dependencies(successor_task_id)
+"""
+
 
 @dataclass(frozen=True)
 class Migration:
@@ -192,6 +214,15 @@ MIGRATIONS: tuple[Migration, ...] = (
             _CREATE_TASK_GOAL_LINKS_TABLE,
             _CREATE_TASK_GOAL_LINKS_TASK_INDEX,
             _CREATE_TASK_GOAL_LINKS_GOAL_INDEX,
+        ),
+    ),
+    Migration(
+        version=5,
+        description="创建任务依赖关系表",
+        statements=(
+            _CREATE_TASK_DEPENDENCIES_TABLE,
+            _CREATE_TASK_DEPENDENCIES_PRED_INDEX,
+            _CREATE_TASK_DEPENDENCIES_SUCC_INDEX,
         ),
     ),
 )

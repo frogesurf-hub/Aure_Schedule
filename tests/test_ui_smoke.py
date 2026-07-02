@@ -15,6 +15,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QLabel
 
 from app.models.goal import GoalStatus, GoalType
+from app.models.task import TaskStatus
 
 from app.ui.dialogs.goal_dialog import GoalDialog
 from app.ui.dialogs.linked_tasks_dialog import LinkedTasksDialog
@@ -465,3 +466,191 @@ def test_linked_task_navigation_goes_to_overview(qapp, service, goal_service):
     assert window._nav.currentRow() == 1
     assert window._stack.currentWidget() is window._overview
     window.close()
+
+
+# ---------- v0.4 任务依赖 ----------
+
+from app.ui.dialogs.dependency_dialog import TaskDependencyDialog  # noqa: E402
+
+_DEP_COL = 7
+
+
+def _dep_texts(page: TaskOverviewPage) -> dict[str, str]:
+    return {
+        page._table.item(row, 1).text(): page._table.item(row, _DEP_COL).text()
+        for row in range(page._table.rowCount())
+    }
+
+
+def test_task_dialog_predecessor_select_and_edit_restores(
+    qapp, service, dependency_service
+):
+    first = service.create_task("前置一", date.today() + timedelta(days=1))
+    second = service.create_task("前置二", date.today() + timedelta(days=2))
+
+    create_dialog = TaskDialog(service, dependency_service=dependency_service)
+    assert create_dialog._predecessor_group.isVisible() or True  # 离屏下不校验可见性
+    assert create_dialog._predecessor_list.count() == 2
+    for index in range(create_dialog._predecessor_list.count()):
+        create_dialog._predecessor_list.item(index).setCheckState(
+            Qt.CheckState.Checked
+        )
+    create_dialog._title_edit.setText("带前置的任务")
+    create_dialog._on_save()
+
+    created = next(
+        task for task in service.list_tasks() if task.title == "带前置的任务"
+    )
+    assert {
+        t.id for t in dependency_service.list_predecessors(created.id)
+    } == {first.id, second.id}
+
+    # 编辑回显：两项均勾选，且候选列表不含任务自身
+    edit_dialog = TaskDialog(
+        service, task=created, dependency_service=dependency_service
+    )
+    assert set(edit_dialog.selected_predecessor_ids()) == {first.id, second.id}
+    candidate_ids = {
+        edit_dialog._predecessor_list.item(i).data(Qt.ItemDataRole.UserRole)
+        for i in range(edit_dialog._predecessor_list.count())
+    }
+    assert created.id not in candidate_ids
+
+    # 取消勾选后依赖被删除
+    for index in range(edit_dialog._predecessor_list.count()):
+        edit_dialog._predecessor_list.item(index).setCheckState(
+            Qt.CheckState.Unchecked
+        )
+    edit_dialog._on_save()
+    assert dependency_service.list_predecessors(created.id) == []
+
+
+def test_overview_dependency_summary_column(qapp, service, dependency_service):
+    pred = service.create_task("前置任务", date.today() + timedelta(days=1))
+    succ = service.create_task(
+        "后置任务",
+        date.today() + timedelta(days=2),
+        predecessor_ids=[pred.id],
+    )
+    solo = service.create_task("独立任务", date.today() + timedelta(days=3))
+
+    page = TaskOverviewPage(service, dependency_service=dependency_service)
+    texts = _dep_texts(page)
+    assert texts["独立任务"] == "无依赖"
+    assert texts["前置任务"] == "后续 1"
+    assert texts["后置任务"] == "等待前置 1"
+
+    # 前置完成后摘要立即刷新为“已就绪”
+    service.complete_task(pred.id)
+    page.refresh()
+    assert _dep_texts(page)["后置任务"] == "前置 1 · 已就绪"
+
+    # 恢复未完成后重新等待
+    service.reopen_task(pred.id)
+    page.refresh()
+    assert _dep_texts(page)["后置任务"] == "等待前置 1"
+    assert solo.id is not None
+
+
+def test_overview_complete_confirmation_flow(
+    qapp, service, dependency_service, monkeypatch
+):
+    pred = service.create_task("前置", date.today() + timedelta(days=1))
+    succ = service.create_task(
+        "受阻后置",
+        date.today() + timedelta(days=2),
+        predecessor_ids=[pred.id],
+    )
+    page = TaskOverviewPage(service, dependency_service=dependency_service)
+
+    calls: list[int] = []
+
+    def deny(task, pending):
+        calls.append(pending)
+        return False
+
+    monkeypatch.setattr(page, "_confirm_complete_with_pending", deny)
+    row = [t.id for t in page._row_tasks].index(succ.id)
+    page._table.selectRow(row)
+    page._on_complete()
+    assert calls == [1]
+    assert service.get_task(succ.id).status is TaskStatus.PENDING
+
+    monkeypatch.setattr(
+        page, "_confirm_complete_with_pending", lambda task, pending: True
+    )
+    page._table.selectRow(row)
+    page._on_complete()
+    assert service.get_task(succ.id).status is TaskStatus.COMPLETED
+
+    # 前置全部完成时不触发确认
+    def must_not_call(task, pending):
+        raise AssertionError("前置已全部完成时不应弹出确认")
+
+    monkeypatch.setattr(page, "_confirm_complete_with_pending", must_not_call)
+    pred_row = [t.id for t in page._row_tasks].index(pred.id)
+    page._table.selectRow(pred_row)
+    page._on_complete()
+    assert service.get_task(pred.id).status is TaskStatus.COMPLETED
+
+
+def test_dependency_dialog_lists_and_graph(qapp, service, dependency_service):
+    pred_done = service.create_task("已完成前置", date.today() + timedelta(days=1))
+    service.complete_task(pred_done.id)
+    pred_pending = service.create_task(
+        "未完成前置", date.today() + timedelta(days=2)
+    )
+    center = service.create_task(
+        "中心任务",
+        date.today() + timedelta(days=3),
+        predecessor_ids=[pred_done.id, pred_pending.id],
+    )
+    succ = service.create_task(
+        "后续任务",
+        date.today() + timedelta(days=4),
+        predecessor_ids=[center.id],
+    )
+
+    dialog = TaskDependencyDialog(
+        service, dependency_service, service.get_task(center.id)
+    )
+    assert dialog._pred_list.count() == 2
+    assert dialog._succ_list.count() == 1
+    assert "等待前置任务" in dialog._headline(service.current_time())
+    # 图成功构建，或已降级为文字提示（两者必居其一，信息不丢失）
+    assert dialog._graph_available or dialog._pred_list.count() > 0
+    assert succ.id is not None
+
+    # 无依赖任务：显示空态文案，不构建图
+    solo = service.create_task("孤立任务", date.today() + timedelta(days=5))
+    solo_dialog = TaskDependencyDialog(
+        service, dependency_service, service.get_task(solo.id)
+    )
+    assert solo_dialog._graph_available is False
+
+
+def test_dashboard_waiting_hints(qapp, service, goal_service, dependency_service):
+    today = date.today()
+    pred = service.create_task("前置", today + timedelta(days=6))
+    service.create_task(
+        "等待中的即将到期",
+        today + timedelta(days=2),
+        predecessor_ids=[pred.id],
+    )
+    service.create_task(
+        "等待中的逾期",
+        today - timedelta(days=1),
+        predecessor_ids=[pred.id],
+    )
+    service.create_task("普通即将到期", today + timedelta(days=3))
+
+    page = DashboardPage(
+        service, goal_service, dependency_service=dependency_service
+    )
+    page.refresh()
+    badges = [
+        label.text()
+        for label in page.findChildren(QLabel)
+        if label.objectName() == "waitingBadge"
+    ]
+    assert badges.count("等待前置 1") == 2

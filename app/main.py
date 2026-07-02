@@ -14,11 +14,15 @@ from app.config.paths import ensure_directories, get_database_path
 from app.database.connection import Database
 from app.database.migrations import apply_migrations
 from app.database.repositories.goal_repository import GoalRepository
+from app.database.repositories.task_dependency_repository import (
+    TaskDependencyRepository,
+)
 from app.database.repositories.task_repository import TaskRepository
 from app.database.repositories.task_goal_link_repository import (
     TaskGoalLinkRepository,
 )
 from app.services.goal_service import GoalService
+from app.services.task_dependency_service import TaskDependencyService
 from app.services.task_service import TaskService
 from app.ui.main_window import MainWindow
 from app.ui.theme import apply_theme
@@ -41,14 +45,21 @@ def main() -> int:
         db.connect()
         apply_migrations(db)
         link_repository = TaskGoalLinkRepository(db)
+        dependency_repository = TaskDependencyRepository(db)
+        task_repository = TaskRepository(
+            db, link_repository, dependency_repository
+        )
         service = TaskService(
-            TaskRepository(db, link_repository), link_repository=link_repository
+            task_repository, link_repository=link_repository
         )
         goal_service = GoalService(
             GoalRepository(db), link_repository=link_repository
         )
+        dependency_service = TaskDependencyService(
+            dependency_repository, task_repository
+        )
         service.reconcile_overdue_events()
-        window = MainWindow(service, goal_service)
+        window = MainWindow(service, goal_service, dependency_service)
     except Exception:
         logging.getLogger("space_schedule").exception("初始化失败")
         QMessageBox.critical(

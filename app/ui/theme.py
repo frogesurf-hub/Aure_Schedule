@@ -21,6 +21,9 @@ COLOR_ACCENT = "#7B87D9"        # 低饱和蓝紫强调
 COLOR_ACCENT_SOFT = "#AEB8F0"   # 强调色亮部
 COLOR_PRIMARY = "#4A56B8"       # 主按钮
 COLOR_PRIMARY_HOVER = "#5563CC"
+COLOR_WAITING = "#C9A96E"       # 等待前置任务提示（低饱和琥珀）
+COLOR_OVERDUE_TEXT = "#D08A97"  # 逾期强调（克制深红）
+COLOR_DELAYED_TEXT = "#929CDC"  # 已延期强调
 
 _QSS = """
 QWidget {
@@ -75,6 +78,15 @@ QFrame#upcomingRow, QFrame#goalOverviewRow {
 }
 #goalTypeLabel {
     color: #AAB4E8; font-size: 12px; font-weight: 600;
+}
+#waitingBadge {
+    color: #C9A96E; background-color: rgba(201, 169, 110, 0.10);
+    border: 1px solid rgba(201, 169, 110, 0.35);
+    border-radius: 8px; padding: 1px 8px; font-size: 11px;
+}
+QGraphicsView#dependencyGraph {
+    background: transparent;
+    border: 1px solid @cardBorder; border-radius: 10px;
 }
 QGroupBox {
     border: 1px solid @cardBorder; border-radius: 9px;

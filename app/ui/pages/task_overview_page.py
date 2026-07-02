@@ -30,19 +30,31 @@ from app.models.task import (
     importance_label,
     importance_stars,
 )
+from app.models.task_dependency import (
+    TaskDependencySummary,
+    dependency_summary_text,
+)
+from app.services.task_dependency_service import TaskDependencyService
 from app.services.task_service import TaskService, TaskServiceError
+from app.ui.dialogs.dependency_dialog import TaskDependencyDialog
 from app.ui.dialogs.postpone_dialog import PostponeDialog
 from app.ui.dialogs.task_dialog import TaskDialog
-from app.ui.theme import COLOR_ACCENT_SOFT, COLOR_TEXT_COMPLETED, COLOR_TEXT_MUTED
+from app.ui.theme import (
+    COLOR_ACCENT_SOFT,
+    COLOR_TEXT_COMPLETED,
+    COLOR_TEXT_MUTED,
+    COLOR_WAITING,
+)
 
 _COLUMNS = (
     "状态", "标题", "关联目标", "描述", "截止日期", "截止时间",
-    "延期", "重要程度", "创建时间", "最后修改",
+    "延期", "依赖", "重要程度", "创建时间", "最后修改",
 )
 _DESC_SUMMARY_LEN = 24
 _COLOR_DELAYED = "#929CDC"
 _COLOR_OVERDUE = "#D08A97"
 _COLOR_OVERDUE_BG = QColor(88, 31, 44, 72)
+_DEPENDENCY_COL = 7
 
 
 def _summarize(description: str) -> str:
@@ -72,11 +84,18 @@ def _goal_tooltip(goals: list[Goal]) -> str:
 
 
 class TaskOverviewPage(QWidget):
-    def __init__(self, service: TaskService, parent: QWidget | None = None):
+    def __init__(
+        self,
+        service: TaskService,
+        parent: QWidget | None = None,
+        dependency_service: TaskDependencyService | None = None,
+    ):
         super().__init__(parent)
         self._service = service
+        self._dependency_service = dependency_service
         self._row_tasks: list[Task] = []
         self._task_goals: dict[int, list[Goal]] = {}
+        self._dependency_summaries: dict[int, TaskDependencySummary] = {}
         self._display_now = service.current_time()
         self._descending = DEFAULT_SORT_DESCENDING[TaskSortKey.DUE_DATE]
         self._build_ui()
@@ -134,6 +153,9 @@ class TaskOverviewPage(QWidget):
 
         self._edit_btn = QPushButton("编辑")
         self._edit_btn.clicked.connect(self._on_edit)
+        self._dependency_btn = QPushButton("依赖详情")
+        self._dependency_btn.clicked.connect(self._on_show_dependencies)
+        self._dependency_btn.setVisible(self._dependency_service is not None)
         self._complete_btn = QPushButton("标记完成")
         self._complete_btn.clicked.connect(self._on_complete)
         self._reopen_btn = QPushButton("标记未完成")
@@ -144,8 +166,8 @@ class TaskOverviewPage(QWidget):
         self._delete_btn.setProperty("buttonStyle", "danger")
         self._delete_btn.clicked.connect(self._on_delete)
         for button in (
-            self._edit_btn, self._complete_btn, self._reopen_btn,
-            self._postpone_btn, self._delete_btn,
+            self._edit_btn, self._dependency_btn, self._complete_btn,
+            self._reopen_btn, self._postpone_btn, self._delete_btn,
         ):
             button.setEnabled(False)
             toolbar.addWidget(button)
@@ -162,8 +184,12 @@ class TaskOverviewPage(QWidget):
         self._table.verticalHeader().setDefaultSectionSize(38)
         header_view = self._table.horizontalHeader()
         header_view.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        header_view.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        header_view.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        # 列数增多后 Stretch 列会被其他列挤压到不可见，
+        # 标题与描述改为固定初始宽度的可调列，保证始终可读。
+        header_view.setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
+        header_view.setSectionResizeMode(3, QHeaderView.ResizeMode.Interactive)
+        self._table.setColumnWidth(1, 180)
+        self._table.setColumnWidth(3, 140)
         self._table.itemSelectionChanged.connect(self._update_buttons)
         self._table.doubleClicked.connect(lambda _index: self._on_edit())
 
@@ -218,6 +244,12 @@ class TaskOverviewPage(QWidget):
         self._task_goals = self._service.get_linked_goals_for_tasks(
             task.id for task in tasks
         )
+        self._dependency_summaries = (
+            self._dependency_service.get_summaries_for_tasks(
+                task.id for task in tasks
+            )
+            if self._dependency_service is not None else {}
+        )
         self._table.setRowCount(len(tasks))
         for row, task in enumerate(tasks):
             self._fill_row(row, task, now)
@@ -237,6 +269,18 @@ class TaskOverviewPage(QWidget):
             f"已延期 · {task.delay_count} 次"
             if task.has_been_delayed else "未延期"
         )
+        summary = self._dependency_summaries.get(task.id)
+        if self._dependency_service is None:
+            dependency_text = "—"
+            waiting = False
+        else:
+            summary = summary or TaskDependencySummary(task_id=task.id)
+            dependency_text = dependency_summary_text(
+                summary, task.is_completed
+            )
+            waiting = (
+                not task.is_completed and summary.has_pending_predecessors
+            )
         values = (
             status_text,
             task.title,
@@ -245,6 +289,7 @@ class TaskOverviewPage(QWidget):
             task.due_date.isoformat(),
             task.due_time.strftime("%H:%M") if task.due_time else "—",
             delay_text,
+            dependency_text,
             f"{importance_stars(task.importance)} {importance_label(task.importance)}",
             task.created_at.strftime("%Y-%m-%d %H:%M"),
             task.updated_at.strftime("%Y-%m-%d %H:%M"),
@@ -267,13 +312,17 @@ class TaskOverviewPage(QWidget):
             elif view_status is TaskViewStatus.DELAYED:
                 if col in (0, 6):
                     item.setForeground(QColor(_COLOR_DELAYED))
-                elif col in (2, 3, 8, 9):
+                elif col in (2, 3, 7, 9, 10):
                     item.setForeground(QColor(COLOR_TEXT_MUTED))
             else:
                 if col == 0:
                     item.setForeground(QColor(COLOR_ACCENT_SOFT))
-                elif col in (2, 3, 6, 8, 9):
+                elif col in (2, 3, 6, 7, 9, 10):
                     item.setForeground(QColor(COLOR_TEXT_MUTED))
+            if col == _DEPENDENCY_COL and waiting:
+                # 等待提示是补充状态：仅给依赖列上琥珀色，
+                # 不改变主状态列（已逾期/已延期优先级）的呈现。
+                item.setForeground(QColor(COLOR_WAITING))
             self._table.setItem(row, col, item)
 
     def _selected_task(self) -> Task | None:
@@ -287,19 +336,24 @@ class TaskOverviewPage(QWidget):
         task = self._selected_task()
         if task is None:
             for button in (
-                self._edit_btn, self._complete_btn, self._reopen_btn,
-                self._postpone_btn, self._delete_btn,
+                self._edit_btn, self._dependency_btn, self._complete_btn,
+                self._reopen_btn, self._postpone_btn, self._delete_btn,
             ):
                 button.setEnabled(False)
             return
         self._edit_btn.setEnabled(True)
+        self._dependency_btn.setEnabled(self._dependency_service is not None)
         self._delete_btn.setEnabled(True)
         self._complete_btn.setEnabled(not task.is_completed)
         self._reopen_btn.setEnabled(task.is_completed)
         self._postpone_btn.setEnabled(not task.is_completed)
 
     def _on_create(self) -> None:
-        dialog = TaskDialog(self._service, parent=self)
+        dialog = TaskDialog(
+            self._service,
+            parent=self,
+            dependency_service=self._dependency_service,
+        )
         if dialog.exec() == TaskDialog.DialogCode.Accepted:
             self.refresh()
 
@@ -307,11 +361,51 @@ class TaskOverviewPage(QWidget):
         task = self._selected_task()
         if task is None:
             return
-        dialog = TaskDialog(self._service, task=task, parent=self)
+        dialog = TaskDialog(
+            self._service,
+            task=task,
+            parent=self,
+            dependency_service=self._dependency_service,
+        )
         if dialog.exec() == TaskDialog.DialogCode.Accepted:
             self.refresh()
 
+    def _on_show_dependencies(self) -> None:
+        task = self._selected_task()
+        if task is None or self._dependency_service is None:
+            return
+        dialog = TaskDependencyDialog(
+            self._service, self._dependency_service, task, parent=self
+        )
+        dialog.exec()
+
+    def _confirm_complete_with_pending(self, task: Task, pending: int) -> bool:
+        """存在未完成前置任务时的完成确认；返回 True 表示仍要完成。"""
+        box = QMessageBox(self)
+        box.setWindowTitle("完成确认")
+        box.setText(
+            f"该任务仍有 {pending} 项前置任务未完成。仍要标记为完成吗？"
+        )
+        confirm_btn = box.addButton(
+            "仍然完成", QMessageBox.ButtonRole.AcceptRole
+        )
+        cancel_btn = box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(cancel_btn)
+        box.exec()
+        return box.clickedButton() is confirm_btn
+
     def _on_complete(self) -> None:
+        task = self._selected_task()
+        if task is None:
+            return
+        if self._dependency_service is not None and not task.is_completed:
+            pending = self._dependency_service.pending_predecessor_count(
+                task.id
+            )
+            if pending and not self._confirm_complete_with_pending(
+                task, pending
+            ):
+                return
         self._change_status(lambda task: self._service.complete_task(task.id))
 
     def _on_reopen(self) -> None:
