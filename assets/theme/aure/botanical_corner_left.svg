@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- Aure Journal：空状态角落的墨绿枝条（自制线稿，低对比） -->
+  <g stroke="#526149" stroke-width="1.4" fill="none" stroke-linecap="round" opacity="0.8">
+    <path d="M6 58 Q 22 44 30 26 Q 34 16 32 6"/>
+    <path d="M20 42 Q 28 40 38 42"/>
+    <path d="M28 30 Q 36 26 44 28"/>
+  </g>
+  <g fill="#526149" opacity="0.7">
+    <path d="M38 42 q8 -3 12 2 q-7 4 -12 -2 z"/>
+    <path d="M44 28 q8 -2 11 3 q-7 3 -11 -3 z"/>
+    <path d="M32 6 q2 -5 7 -6 q0 6 -7 6 z"/>
+    <circle cx="14" cy="50" r="2"/>
+    <circle cx="24" cy="36" r="2"/>
+  </g>
+</svg>

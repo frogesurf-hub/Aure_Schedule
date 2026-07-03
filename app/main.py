@@ -27,19 +27,20 @@ from app.services.task_dependency_service import TaskDependencyService
 from app.services.task_service import TaskService
 from app.ui.main_window import MainWindow
 from app.ui.scaling import UiScaleManager
-from app.utils.logger import get_logger, setup_logging
+from app.utils.logger import LOGGER_NAME, get_logger, setup_logging
 
 
 def main() -> int:
     app = QApplication(sys.argv)
-    app.setApplicationName("Space_Schedule")
+    app.setApplicationName("Aure_Schedule")
+    app.setApplicationDisplayName("Aure Schedule")
 
     db: Database | None = None
     try:
         ensure_directories()
         setup_logging()
         logger = get_logger("main")
-        logger.info("Space_Schedule 启动")
+        logger.info("Aure Schedule 启动")
 
         # 读取用户缩放设置并按当前倍率应用全局主题
         scale_manager = UiScaleManager(SettingsStore(), app)
@@ -68,12 +69,12 @@ def main() -> int:
             service, goal_service, dependency_service, scale_manager
         )
     except Exception:
-        logging.getLogger("space_schedule").exception("初始化失败")
+        logging.getLogger(LOGGER_NAME).exception("初始化失败")
         QMessageBox.critical(
             None,
             "启动失败",
             "程序初始化失败，请查看日志目录中的日志文件。\n"
-            r"日志位置：%APPDATA%\Space_Schedule\logs",
+            r"日志位置：%APPDATA%\Aure_Schedule\logs",
         )
         if db is not None:
             db.close()
@@ -81,6 +82,6 @@ def main() -> int:
 
     window.show()
     exit_code = app.exec()
-    logger.info("Space_Schedule 退出，代码 %s", exit_code)
+    logger.info("Aure Schedule 退出，代码 %s", exit_code)
     db.close()
     return exit_code

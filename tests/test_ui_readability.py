@@ -279,14 +279,15 @@ def test_row_backgrounds_actually_render(qapp, service):
     five_px = pixel(titles.index("五星渲染"))
     one_px = pixel(titles.index("一星渲染"))
 
-    # 逾期行向红偏移：红分量高于绿分量，且明显高于普通行的红分量
-    assert overdue_px.red() > overdue_px.green()
-    assert overdue_px.red() > one_px.red() + 10, "逾期底色未真实渲染"
-    # 五星行呈暖金调：红 > 蓝，且明显亮于一星行
-    assert five_px.red() > five_px.blue()
-    assert five_px.red() - one_px.red() > 30, "五星底色未真实渲染"
-    # 一星行保持普通底色（偏蓝的深色）
-    assert one_px.blue() >= one_px.red()
+    # 逾期行呈砖红洗底：红明显高于绿，且绿分量明显低于普通纸面行
+    assert overdue_px.red() - overdue_px.green() > 15
+    assert one_px.green() - overdue_px.green() > 20, "逾期底色未真实渲染"
+    # 五星行呈古金调：明显吸收蓝分量，红 > 蓝
+    assert five_px.red() > five_px.blue() + 30
+    assert one_px.blue() - five_px.blue() > 25, "五星底色未真实渲染"
+    # 一星行保持普通明亮纸面（暖白，接近未染色纸张）
+    assert one_px.blue() >= 200
+    assert one_px.red() - one_px.green() <= 15
     page.close()
 
 

@@ -19,14 +19,18 @@ from PySide6.QtWidgets import (
 from app.models.goal import Goal
 from app.models.task import Task, TaskViewStatus, importance_label, importance_stars
 from app.services.goal_service import GoalService
-from app.ui.theme import COLOR_TEXT_COMPLETED, COLOR_TEXT_MUTED
+from app.ui.theme import (
+    COLOR_OVERDUE_TEXT,
+    COLOR_TEXT_COMPLETED,
+    COLOR_TEXT_MUTED,
+)
 
 _COLUMNS = (
     "任务标题", "当前状态", "截止日期", "截止时间",
     "重要程度", "延期次数", "当前逾期",
 )
-_OVERDUE = QColor("#D08A97")
-_OVERDUE_BG = QColor(88, 31, 44, 72)
+_OVERDUE = QColor(COLOR_OVERDUE_TEXT)
+_OVERDUE_BG = QColor(156, 72, 56, 60)
 
 
 class LinkedTasksDialog(QDialog):

@@ -18,7 +18,7 @@ from app.services.task_service import TaskService
 
 @pytest.fixture
 def db(tmp_path):
-    database = Database(tmp_path / "test_space_schedule.db")
+    database = Database(tmp_path / "test_aure_schedule.db")
     database.connect()
     apply_migrations(database)
     yield database

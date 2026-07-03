@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 20">
+  <!-- Aure Journal：页面标题分隔线端部的墨绿小枝条（自制线稿，低对比） -->
+  <g stroke="#526149" stroke-width="1.1" fill="none" stroke-linecap="round" opacity="0.85">
+    <path d="M2 16 Q 20 14 44 6"/>
+  </g>
+  <g fill="#526149" opacity="0.7">
+    <path d="M14 14.6 q-2 -7 -9 -8 q1 7 9 8 z"/>
+    <path d="M26 12 q-1 -7 -8 -9 q0 7 8 9 z"/>
+    <path d="M36 9 q0 -7 -6 -10 q-1 7 6 10 z"/>
+    <circle cx="44" cy="6" r="1.8"/>
+  </g>
+</svg>
