@@ -43,6 +43,8 @@ class TaskDialog(QDialog):
     """task 为 None 时新建，否则编辑。
 
     dependency_service 为 None 时隐藏“前置任务”区域（兼容旧调用方）。
+    default_planned_date：从日历选中日期新建任务时预填计划日期；
+    只影响计划安排，绝不写入截止日期。
     """
 
     def __init__(
@@ -51,6 +53,7 @@ class TaskDialog(QDialog):
         task: Task | None = None,
         parent: QWidget | None = None,
         dependency_service: TaskDependencyService | None = None,
+        default_planned_date=None,
     ):
         super().__init__(parent)
         self._service = service
@@ -65,6 +68,15 @@ class TaskDialog(QDialog):
         if task is not None:
             self._load_task(task)
             self._load_history(task)
+        elif default_planned_date is not None:
+            self._planned_date_check.setChecked(True)
+            self._planned_date_edit.setDate(
+                QDate(
+                    default_planned_date.year,
+                    default_planned_date.month,
+                    default_planned_date.day,
+                )
+            )
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
@@ -83,11 +95,28 @@ class TaskDialog(QDialog):
         self._desc_edit.setFixedHeight(spx(88))
         form.addRow("描述", self._desc_edit)
 
+        self._importance_combo = QComboBox()
+        for value in sorted(IMPORTANCE_LABELS):
+            self._importance_combo.addItem(
+                f"{value} · {IMPORTANCE_LABELS[value]}", value
+            )
+        self._importance_combo.setCurrentIndex(2)
+        form.addRow("重要程度", self._importance_combo)
+        layout.addLayout(form)
+
+        # 截止安排与计划安排是两个独立概念：截止 = 最晚必须完成；
+        # 计划 = 准备何时处理。视觉上明确分组，避免混淆。
+        schedule_row = QHBoxLayout()
+        schedule_row.setSpacing(12)
+
+        due_group = QGroupBox("截止安排")
+        due_form = QFormLayout(due_group)
+        due_form.setSpacing(10)
         self._date_edit = QDateEdit()
         self._date_edit.setCalendarPopup(True)
         self._date_edit.setDisplayFormat("yyyy-MM-dd")
         self._date_edit.setDate(QDate.currentDate())
-        form.addRow("截止日期", self._date_edit)
+        due_form.addRow("截止日期", self._date_edit)
 
         time_row = QHBoxLayout()
         self._time_check = QCheckBox("指定具体时间")
@@ -98,16 +127,44 @@ class TaskDialog(QDialog):
         time_row.addWidget(self._time_check)
         time_row.addWidget(self._time_edit)
         time_row.addStretch(1)
-        form.addRow("截止时间", time_row)
+        due_form.addRow("截止时间", time_row)
+        schedule_row.addWidget(due_group, 1)
 
-        self._importance_combo = QComboBox()
-        for value in sorted(IMPORTANCE_LABELS):
-            self._importance_combo.addItem(
-                f"{value} · {IMPORTANCE_LABELS[value]}", value
-            )
-        self._importance_combo.setCurrentIndex(2)
-        form.addRow("重要程度", self._importance_combo)
-        layout.addLayout(form)
+        plan_group = QGroupBox("计划安排")
+        plan_form = QFormLayout(plan_group)
+        plan_form.setSpacing(10)
+        planned_date_row = QHBoxLayout()
+        self._planned_date_check = QCheckBox("安排到某天")
+        self._planned_date_edit = QDateEdit()
+        self._planned_date_edit.setCalendarPopup(True)
+        self._planned_date_edit.setDisplayFormat("yyyy-MM-dd")
+        self._planned_date_edit.setDate(QDate.currentDate())
+        self._planned_date_edit.setEnabled(False)
+        self._planned_date_check.toggled.connect(self._on_planned_date_toggled)
+        planned_date_row.addWidget(self._planned_date_check)
+        planned_date_row.addWidget(self._planned_date_edit)
+        planned_date_row.addStretch(1)
+        plan_form.addRow("计划日期", planned_date_row)
+
+        planned_time_row = QHBoxLayout()
+        self._planned_time_check = QCheckBox("指定具体时间")
+        self._planned_time_check.setEnabled(False)
+        self._planned_time_edit = OptionalTimeEdit()
+        self._planned_time_edit.setTime(QTime(19, 0))
+        self._planned_time_edit.setEnabled(False)
+        self._planned_time_check.toggled.connect(
+            self._planned_time_edit.setEnabled
+        )
+        planned_time_row.addWidget(self._planned_time_check)
+        planned_time_row.addWidget(self._planned_time_edit)
+        planned_time_row.addStretch(1)
+        plan_form.addRow("计划时间", planned_time_row)
+
+        plan_hint = QLabel("计划安排只用于日历计划，不影响逾期判定。")
+        plan_hint.setObjectName("mutedLabel")
+        plan_form.addRow(plan_hint)
+        schedule_row.addWidget(plan_group, 1)
+        layout.addLayout(schedule_row)
 
         goals_group = QGroupBox("关联目标")
         goals_layout = QVBoxLayout(goals_group)
@@ -169,6 +226,28 @@ class TaskDialog(QDialog):
         buttons.addWidget(save_btn)
         layout.addLayout(buttons)
 
+    def _on_planned_date_toggled(self, checked: bool) -> None:
+        """计划时间只有在计划日期存在时可编辑；清空日期时自动清空时间。"""
+        self._planned_date_edit.setEnabled(checked)
+        self._planned_time_check.setEnabled(checked)
+        if not checked:
+            self._planned_time_check.setChecked(False)
+
+    def planned_date_value(self):
+        """当前计划日期（未启用时为 None）。"""
+        if not self._planned_date_check.isChecked():
+            return None
+        return self._planned_date_edit.date().toPython()
+
+    def planned_time_value(self):
+        """当前计划时间（无计划日期或未指定时间时为 None）。"""
+        if (
+            not self._planned_date_check.isChecked()
+            or not self._planned_time_check.isChecked()
+        ):
+            return None
+        return self._planned_time_edit.time().toPython()
+
     def _load_task(self, task: Task) -> None:
         self._title_edit.setText(task.title)
         self._desc_edit.setPlainText(task.description)
@@ -178,6 +257,20 @@ class TaskDialog(QDialog):
         if task.due_time is not None:
             self._time_check.setChecked(True)
             self._time_edit.setTime(QTime(task.due_time.hour, task.due_time.minute))
+        if task.planned_date is not None:
+            self._planned_date_check.setChecked(True)
+            self._planned_date_edit.setDate(
+                QDate(
+                    task.planned_date.year,
+                    task.planned_date.month,
+                    task.planned_date.day,
+                )
+            )
+            if task.planned_time is not None:
+                self._planned_time_check.setChecked(True)
+                self._planned_time_edit.setTime(
+                    QTime(task.planned_time.hour, task.planned_time.minute)
+                )
         index = self._importance_combo.findData(task.importance)
         if index >= 0:
             self._importance_combo.setCurrentIndex(index)
@@ -294,6 +387,17 @@ class TaskDialog(QDialog):
             )
         self._history_text.setPlainText("\n".join(lines))
 
+    def _confirm_plan_warning(self, message: str) -> bool:
+        """计划晚于截止的轻量确认；返回 True 表示仍要保存。"""
+        box = QMessageBox(self)
+        box.setWindowTitle("计划安排提示")
+        box.setText(message)
+        save_btn = box.addButton("仍要保存", QMessageBox.ButtonRole.AcceptRole)
+        back_btn = box.addButton("返回修改", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(back_btn)
+        box.exec()
+        return box.clickedButton() is save_btn
+
     def _on_save(self) -> None:
         title = self._title_edit.text()
         description = self._desc_edit.toPlainText()
@@ -302,12 +406,23 @@ class TaskDialog(QDialog):
             self._time_edit.time().toPython()
             if self._time_check.isChecked() else None
         )
+        planned_date = self.planned_date_value()
+        planned_time = self.planned_time_value()
         importance = self._importance_combo.currentData()
         goal_ids = self.selected_goal_ids()
         predecessor_ids = (
             self.selected_predecessor_ids()
             if self._dependency_service is not None else None
         )
+        try:
+            warning = self._service.plan_schedule_warning(
+                planned_date, planned_time, due_date, due_time
+            )
+        except TaskValidationError as exc:
+            QMessageBox.warning(self, "无法保存", str(exc))
+            return
+        if warning is not None and not self._confirm_plan_warning(warning):
+            return
         try:
             if self._task is None:
                 self._service.create_task(
@@ -318,6 +433,8 @@ class TaskDialog(QDialog):
                     due_time=due_time,
                     importance=importance,
                     predecessor_ids=predecessor_ids,
+                    planned_date=planned_date,
+                    planned_time=planned_time,
                 )
             else:
                 self._service.update_task(
@@ -329,6 +446,8 @@ class TaskDialog(QDialog):
                     due_time=due_time,
                     importance=importance,
                     predecessor_ids=predecessor_ids,
+                    planned_date=planned_date,
+                    planned_time=planned_time,
                 )
         except TaskValidationError as exc:
             QMessageBox.warning(self, "无法保存", str(exc))

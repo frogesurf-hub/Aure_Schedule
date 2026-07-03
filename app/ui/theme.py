@@ -383,6 +383,79 @@ QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
 QScrollArea { border: none; background: transparent; }
 QScrollArea > QWidget > QWidget { background: transparent; }
 
+/* ---------- 日历计划页（v0.5） ---------- */
+QPushButton#calendarNavButton { padding: 5px 4px; font-size: 12px; }
+#calendarMonthLabel {
+    font-family: "Georgia", "Palatino Linotype", "SimSun", serif;
+    font-size: 16px; font-weight: 600; color: @text; min-width: 92px;
+}
+#calendarWeekday {
+    color: @leatherMid; font-weight: 600; font-size: 12px;
+    background-color: @paper2; border-radius: 4px; padding: 4px 0;
+}
+
+/* 日期格：纸面阅读区；今天用古金描边，选中是浅古金纸签，两者可区分 */
+QFrame#calendarDayCell {
+    background-color: @card; border: 1px solid @divider; border-radius: 6px;
+}
+QFrame#calendarDayCell:hover { background-color: @hover; }
+QFrame#calendarDayCell[inMonth="false"] { background-color: #EFE3CC; }
+QFrame#calendarDayCell[inMonth="false"] QLabel { color: @faint; }
+QFrame#calendarDayCell[isToday="true"] { border: 1px solid @gold; }
+QFrame#calendarDayCell[isToday="true"] #dayNumber {
+    color: @gold; font-weight: 700;
+}
+QFrame#calendarDayCell[selected="true"] {
+    background-color: @selected; border: 2px solid @gold;
+}
+QFrame#calendarDayCell[selected="true"]:hover { background-color: @selected; }
+#dayNumber { font-weight: 600; font-size: 13px; }
+#dueMarker { color: @brick; font-size: 9px; }
+#starMarker { color: @gold; font-size: 11px; }
+#cellTask { font-size: 11px; color: @muted; }
+#cellTaskDue { font-size: 11px; color: @leatherMid; font-weight: 600; }
+#cellTaskOverdue { font-size: 11px; color: @brick; font-weight: 600; }
+#cellTaskCompleted { font-size: 11px; color: @completed; }
+#cellMore { font-size: 11px; color: @faint; }
+
+/* 单日计划面板 */
+QFrame#dayPanel {
+    background-color: @card; border: 1px solid @border; border-radius: 8px;
+}
+#dayPanelTitle {
+    font-family: "Georgia", "Palatino Linotype", "SimSun", serif;
+    font-size: 15px; font-weight: 600; color: @text;
+}
+QFrame#calendarTaskItem {
+    background: transparent; border: none;
+    border-bottom: 1px solid @divider; border-radius: 4px;
+}
+QFrame#calendarTaskItem:hover { background-color: @hover; }
+/* 重要性底色（仅未完成 / 已延期条目携带非 0 等级） */
+QFrame#calendarTaskItem[importanceLevel="5"] {
+    background-color: rgba(228, 193, 90, 0.42);
+    border-left: 3px solid @gold;
+}
+QFrame#calendarTaskItem[importanceLevel="4"] {
+    background-color: rgba(148, 110, 58, 0.10);
+    border-left: 3px solid rgba(148, 110, 58, 0.55);
+}
+/* 状态优先：砖红风险与完成降噪写在重要性之后，双重保证覆盖 */
+QFrame#calendarTaskItem[taskState="overdue"] {
+    background-color: rgba(156, 72, 56, 0.10);
+    border-left: 3px solid @brick;
+}
+QFrame#calendarTaskItem[taskState="overdue"] #itemStatus,
+QFrame#calendarTaskItem[taskState="overdue"] #itemTime {
+    color: @brick; font-weight: 600;
+}
+QFrame#calendarTaskItem[taskState="delayed"] #itemStatus { color: @delayed; }
+QFrame#calendarTaskItem[taskState="completed"] QLabel { color: @completed; }
+#itemTime { color: @leatherMid; font-weight: 600; font-size: 12px; }
+#itemTitle { font-size: 13px; }
+#itemStatus { color: @muted; font-size: 12px; }
+#itemMeta { color: @faint; font-size: 11px; }
+
 /* ---------- 日历弹窗 / 提示 ---------- */
 QCalendarWidget QWidget#qt_calendar_navigationbar { background-color: @paper2; }
 QCalendarWidget QToolButton {
@@ -424,6 +497,8 @@ _TOKENS = {
     "@muted": COLOR_TEXT_MUTED,
     "@faint": COLOR_TEXT_FAINT,
     "@brick": COLOR_OVERDUE_TEXT,
+    "@delayed": COLOR_DELAYED_TEXT,
+    "@completed": COLOR_TEXT_COMPLETED,
     "@disabled": COLOR_DISABLED,
 }
 

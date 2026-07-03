@@ -48,10 +48,11 @@ from app.ui.theme import (
 )
 from app.ui.widgets.decorations import PageTitleRule
 from app.ui.widgets.scale_control import UiScaleControl
+from app.utils.dates import format_plan_text
 
 _COLUMNS = (
     "状态", "标题", "关联目标", "描述", "截止日期", "截止时间",
-    "延期", "依赖", "重要程度", "创建时间", "最后修改",
+    "计划", "延期", "依赖", "重要程度", "创建时间", "最后修改",
 )
 _DESC_SUMMARY_LEN = 24
 # 逾期行：砖红风险色优先于星级背景（状态高于重要性）
@@ -325,6 +326,7 @@ class TaskOverviewPage(QWidget):
             _summarize(task.description),
             task.due_date.isoformat(),
             task.due_time.strftime("%H:%M") if task.due_time else "—",
+            format_plan_text(task.planned_date, task.planned_time, now.date()),
             delay_text,
             dependency_text,
             f"{importance_stars(task.importance)} {importance_label(task.importance)}",

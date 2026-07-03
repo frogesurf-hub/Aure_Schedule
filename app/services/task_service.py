@@ -60,6 +60,53 @@ class DashboardSummary:
         return round(self.today_completed * 100 / self.today_total)
 
 
+@dataclass
+class DayPlan:
+    """某一天的日历数据：计划任务与当天截止任务。
+
+    同时计划且当天截止的任务只进入 planned，不在 due 中重复。
+    两个列表均已按各自区块规则排序（有时间在前、时间升序、
+    无时间按重要程度降序、id 稳定排序）。
+    """
+
+    day: date
+    planned: list[Task] = field(default_factory=list)
+    due: list[Task] = field(default_factory=list)
+
+    @property
+    def all_tasks(self) -> list[Task]:
+        return self.planned + self.due
+
+    @property
+    def total(self) -> int:
+        return len(self.planned) + len(self.due)
+
+
+def calendar_cell_entries(
+    plan: DayPlan, now: datetime, limit: int = 2
+) -> tuple[list[Task], int]:
+    """月视图日期格的摘要条目：按优先级排序，返回前 limit 条与剩余数。
+
+    优先级：当前逾期 / 当天截止且未完成 > 5 星未完成计划 >
+    有计划时间的未完成计划 > 其他未完成计划 > 已完成（降噪）。
+    同一优先级内保持仓储排序（稳定）。
+    """
+
+    def rank(task: Task) -> int:
+        if task.is_completed:
+            return 4
+        if task.is_overdue(now) or task.due_date == plan.day:
+            return 0
+        if task.importance == 5 and task.planned_date == plan.day:
+            return 1
+        if task.planned_date == plan.day and task.planned_time is not None:
+            return 2
+        return 3
+
+    ordered = sorted(plan.all_tasks, key=rank)
+    return ordered[:limit], max(0, len(ordered) - limit)
+
+
 def _system_now() -> datetime:
     return datetime.now().replace(microsecond=0)
 
@@ -106,6 +153,49 @@ def _normalize_due_time(value) -> time | None:
             ) from None
         return parsed.replace(second=0, microsecond=0)
     raise TaskValidationError("截止时间无效，请使用 HH:MM 格式。")
+
+
+def _normalize_planned_date(value) -> date | None:
+    """计划日期可为空；非法格式拒绝保存。"""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    if isinstance(value, str):
+        try:
+            return date.fromisoformat(value.strip())
+        except ValueError:
+            raise TaskValidationError(
+                "计划日期无效，请使用 YYYY-MM-DD 格式。"
+            ) from None
+    raise TaskValidationError("计划日期无效，请使用 YYYY-MM-DD 格式。")
+
+
+def _normalize_planned_time(value) -> time | None:
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    if isinstance(value, time):
+        return value.replace(second=0, microsecond=0)
+    if isinstance(value, str):
+        try:
+            parsed = time.fromisoformat(value.strip())
+        except ValueError:
+            raise TaskValidationError(
+                "计划时间无效，请使用 HH:MM 格式。"
+            ) from None
+        return parsed.replace(second=0, microsecond=0)
+    raise TaskValidationError("计划时间无效，请使用 HH:MM 格式。")
+
+
+def _normalize_plan(planned_date, planned_time) -> tuple[date | None, time | None]:
+    """计划安排整体校验：计划时间不允许脱离计划日期单独存在。"""
+    plan_date = _normalize_planned_date(planned_date)
+    plan_time = _normalize_planned_time(planned_time)
+    if plan_time is not None and plan_date is None:
+        raise TaskValidationError("请先设置计划日期，再设置计划时间。")
+    return plan_date, plan_time
 
 
 def _normalize_importance(value) -> int:
@@ -184,8 +274,11 @@ class TaskService:
         now: datetime | None = None,
         goal_ids=(),
         predecessor_ids=None,
+        planned_date=None,
+        planned_time=None,
     ) -> Task:
         current = self._now(now)
+        plan_date, plan_time = _normalize_plan(planned_date, planned_time)
         task = Task(
             id=None,
             title=_normalize_title(title),
@@ -197,6 +290,8 @@ class TaskService:
             created_at=current,
             updated_at=current,
             completed_at=None,
+            planned_date=plan_date,
+            planned_time=plan_time,
         )
         try:
             task = self._repo.insert(
@@ -220,13 +315,19 @@ class TaskService:
         now: datetime | None = None,
         goal_ids=None,
         predecessor_ids=None,
+        planned_date=None,
+        planned_time=None,
     ) -> Task:
         task = self._must_get(task_id)
+        plan_date, plan_time = _normalize_plan(planned_date, planned_time)
         task.title = _normalize_title(title)
         task.description = _normalize_description(description)
         task.due_date = _normalize_due_date(due_date)
         task.due_time = _normalize_due_time(due_time)
         task.importance = _normalize_importance(importance)
+        # 计划日期清空时计划时间随之清空（_normalize_plan 已保证）
+        task.planned_date = plan_date
+        task.planned_time = plan_time
         task.updated_at = self._now(now)
         try:
             self._repo.update(
@@ -398,6 +499,67 @@ class TaskService:
                 if task.view_status(current) is TaskViewStatus.OVERDUE
             ]
         return tasks
+
+    # ---------- v0.5 日历计划 ----------
+
+    @staticmethod
+    def plan_schedule_warning(
+        planned_date, planned_time, due_date, due_time
+    ) -> str | None:
+        """计划安排晚于截止安排时返回轻量警告文案，否则 None。
+
+        只提示、不阻止保存，也绝不自动修改任何日期。
+        """
+        plan_date, plan_time = _normalize_plan(planned_date, planned_time)
+        if plan_date is None:
+            return None
+        deadline = _normalize_due_date(due_date)
+        deadline_time = _normalize_due_time(due_time)
+        if plan_date > deadline:
+            return "计划日期晚于截止日期，请确认安排是否合理。"
+        if (
+            plan_date == deadline
+            and plan_time is not None
+            and deadline_time is not None
+            and plan_time > deadline_time
+        ):
+            return "计划时间晚于截止时间，请确认安排是否合理。"
+        return None
+
+    def get_calendar_days(
+        self, start: date, end: date, now: datetime | None = None
+    ) -> dict[date, DayPlan]:
+        """日历范围聚合：按天返回计划任务与当天截止任务。
+
+        同时计划且当天截止的任务只进入 planned 桶；
+        逾期判定仍完全基于截止安排。
+        """
+        current = self._now(now)
+        self.reconcile_overdue_events(current)
+        days: dict[date, DayPlan] = {}
+
+        def bucket(day: date) -> DayPlan:
+            plan = days.get(day)
+            if plan is None:
+                plan = DayPlan(day=day)
+                days[day] = plan
+            return plan
+
+        for task in self._repo.list_planned_between(start, end):
+            bucket(task.planned_date).planned.append(task)
+        for task in self._repo.list_due_between(start, end):
+            if task.planned_date == task.due_date:
+                continue  # 已在同一天的计划任务中，不重复
+            bucket(task.due_date).due.append(task)
+        return days
+
+    def get_day_plan(
+        self, day: date, now: datetime | None = None
+    ) -> DayPlan:
+        """单日计划面板数据；当天无任务时返回空 DayPlan。"""
+        return self.get_calendar_days(day, day, now).get(
+            day, DayPlan(day=day)
+        )
 
     def get_dashboard_summary(
         self, now: datetime | None = None

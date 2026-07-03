@@ -169,6 +169,21 @@ CREATE INDEX IF NOT EXISTS idx_task_dependencies_successor
 ON task_dependencies(successor_task_id)
 """
 
+# v0.5：计划安排字段。planned_date / planned_time 与截止字段严格分离，
+# 只服务于日历计划，绝不参与逾期、延期判定；旧任务默认 NULL。
+_ADD_PLANNED_DATE = "ALTER TABLE tasks ADD COLUMN planned_date TEXT"
+_ADD_PLANNED_TIME = "ALTER TABLE tasks ADD COLUMN planned_time TEXT"
+
+_CREATE_TASKS_PLANNED_DATE_INDEX = """
+CREATE INDEX IF NOT EXISTS idx_tasks_planned_date
+ON tasks(planned_date)
+"""
+
+_CREATE_TASKS_PLANNED_DATE_TIME_INDEX = """
+CREATE INDEX IF NOT EXISTS idx_tasks_planned_date_time
+ON tasks(planned_date, planned_time)
+"""
+
 
 @dataclass(frozen=True)
 class Migration:
@@ -223,6 +238,16 @@ MIGRATIONS: tuple[Migration, ...] = (
             _CREATE_TASK_DEPENDENCIES_TABLE,
             _CREATE_TASK_DEPENDENCIES_PRED_INDEX,
             _CREATE_TASK_DEPENDENCIES_SUCC_INDEX,
+        ),
+    ),
+    Migration(
+        version=6,
+        description="任务增加计划日期与计划时间",
+        statements=(
+            _ADD_PLANNED_DATE,
+            _ADD_PLANNED_TIME,
+            _CREATE_TASKS_PLANNED_DATE_INDEX,
+            _CREATE_TASKS_PLANNED_DATE_TIME_INDEX,
         ),
     ),
 )

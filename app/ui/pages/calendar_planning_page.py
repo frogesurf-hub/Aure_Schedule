@@ -1,0 +1,337 @@
+"""日历计划页：月视图 + 单日计划面板（v0.5 基础版）。
+
+只读取计划安排与截止安排两套字段做展示与入口，
+不改动任何任务状态、延期、逾期、依赖或目标业务规则。
+"""
+from __future__ import annotations
+
+from datetime import date, datetime
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QScrollArea,
+    QVBoxLayout,
+    QWidget,
+)
+
+from app.models.goal import Goal
+from app.models.task_dependency import TaskDependencySummary
+from app.services.task_dependency_service import TaskDependencyService
+from app.services.task_service import DayPlan, TaskService
+from app.ui.dialogs.task_dialog import TaskDialog
+from app.ui.scaling import UiScaleManager, spx
+from app.ui.widgets.calendar_day_cell import CalendarDayCell
+from app.ui.widgets.calendar_task_item import CalendarTaskItem
+from app.ui.widgets.decorations import PageTitleRule
+from app.ui.widgets.scale_control import UiScaleControl
+from app.utils.dates import WEEKDAY_LABELS, clamp_day, month_grid, shift_month
+
+_MAX_GRID_ROWS = 7  # 表头 1 行 + 最多 6 周
+
+
+class CalendarPlanningPage(QWidget):
+    def __init__(
+        self,
+        service: TaskService,
+        parent: QWidget | None = None,
+        dependency_service: TaskDependencyService | None = None,
+        scale_manager: UiScaleManager | None = None,
+    ):
+        super().__init__(parent)
+        self._service = service
+        self._dependency_service = dependency_service
+        self._scale_manager = scale_manager
+        today = service.current_time().date()
+        self._selected_date: date = today
+        self._visible_month: tuple[int, int] = (today.year, today.month)
+        self._day_plans: dict[date, DayPlan] = {}
+        self._task_goals: dict[int, list[Goal]] = {}
+        self._dependency_summaries: dict[int, TaskDependencySummary] = {}
+        self._build_ui()
+        self.refresh()
+
+    # ---------- 构建 ----------
+
+    def _build_ui(self) -> None:
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(28, 24, 28, 24)
+        layout.setSpacing(14)
+
+        header = QHBoxLayout()
+        header.setSpacing(8)
+        title = QLabel("日历计划")
+        title.setObjectName("pageTitle")
+        header.addWidget(title)
+        header.addSpacing(18)
+
+        self._prev_btn = QPushButton("◀")
+        self._prev_btn.setObjectName("calendarNavButton")
+        self._prev_btn.setToolTip("上个月")
+        self._prev_btn.clicked.connect(lambda: self._shift_visible_month(-1))
+        header.addWidget(self._prev_btn)
+
+        self._month_label = QLabel()
+        self._month_label.setObjectName("calendarMonthLabel")
+        self._month_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        header.addWidget(self._month_label)
+
+        self._next_btn = QPushButton("▶")
+        self._next_btn.setObjectName("calendarNavButton")
+        self._next_btn.setToolTip("下个月")
+        self._next_btn.clicked.connect(lambda: self._shift_visible_month(1))
+        header.addWidget(self._next_btn)
+
+        header.addSpacing(6)
+        self._today_btn = QPushButton("今天")
+        self._today_btn.clicked.connect(self._on_today)
+        header.addWidget(self._today_btn)
+
+        header.addStretch(1)
+        if self._scale_manager is not None:
+            header.addWidget(UiScaleControl(self._scale_manager))
+        layout.addLayout(header)
+
+        self._title_rule = PageTitleRule()
+        layout.addWidget(self._title_rule)
+
+        body = QHBoxLayout()
+        body.setSpacing(14)
+
+        # 月视图：放入滚动区，极端缩放 + 小窗口时垂直滚动而不是裁切
+        grid_container = QWidget()
+        self._grid = QGridLayout(grid_container)
+        self._grid.setContentsMargins(0, 0, 0, 0)
+        self._grid.setSpacing(spx(4))
+        for column in range(7):
+            self._grid.setColumnStretch(column, 1)
+        grid_scroll = QScrollArea()
+        grid_scroll.setWidgetResizable(True)
+        grid_scroll.setWidget(grid_container)
+        body.addWidget(grid_scroll, 2)
+
+        # 单日计划面板
+        panel = QFrame()
+        panel.setObjectName("dayPanel")
+        self._panel = panel
+        panel_box = QVBoxLayout(panel)
+        panel_box.setContentsMargins(14, 12, 14, 12)
+        panel_box.setSpacing(8)
+        self._panel_title = QLabel()
+        self._panel_title.setObjectName("dayPanelTitle")
+        panel_box.addWidget(self._panel_title)
+
+        panel_scroll = QScrollArea()
+        panel_scroll.setWidgetResizable(True)
+        sections = QWidget()
+        self._sections_box = QVBoxLayout(sections)
+        self._sections_box.setContentsMargins(0, 0, 0, 0)
+        self._sections_box.setSpacing(6)
+        self._sections_box.addStretch(1)
+        panel_scroll.setWidget(sections)
+        panel_box.addWidget(panel_scroll, 1)
+
+        self._create_btn = QPushButton("在此日期新建任务")
+        self._create_btn.setProperty("buttonStyle", "primary")
+        self._create_btn.clicked.connect(self._on_create_for_selected)
+        panel_box.addWidget(self._create_btn)
+        body.addWidget(panel, 1)
+
+        layout.addLayout(body, 1)
+        self.apply_ui_scale()
+
+    def apply_ui_scale(self) -> None:
+        """按当前全局缩放重设代码内尺寸（基准值 × 倍率，不累乘）。"""
+        self._title_rule.apply_ui_scale()
+        self._panel.setMinimumWidth(spx(272))
+        self._grid.setSpacing(spx(4))
+        for btn in (self._prev_btn, self._next_btn):
+            btn.setFixedWidth(spx(36))
+
+    # ---------- 数据刷新 ----------
+
+    def refresh(self) -> None:
+        now = self._service.current_time()
+        year, month = self._visible_month
+        weeks = month_grid(year, month)
+        self._day_plans = self._service.get_calendar_days(
+            weeks[0][0], weeks[-1][-1], now
+        )
+        task_ids = {
+            task.id
+            for plan in self._day_plans.values()
+            for task in plan.all_tasks
+        }
+        self._task_goals = self._service.get_linked_goals_for_tasks(task_ids)
+        self._dependency_summaries = (
+            self._dependency_service.get_summaries_for_tasks(task_ids)
+            if self._dependency_service is not None
+            else {}
+        )
+        self._month_label.setText(f"{year}年{month}月")
+        self._rebuild_grid(weeks, now)
+        self._rebuild_day_panel(now)
+
+    def _day_plan(self, day: date) -> DayPlan:
+        return self._day_plans.get(day, DayPlan(day=day))
+
+    def _rebuild_grid(self, weeks: list[list[date]], now: datetime) -> None:
+        while self._grid.count():
+            item = self._grid.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                # 先脱离父级再销毁：deleteLater 依赖事件循环，
+                # 立即脱离可避免刷新后仍被 findChildren 命中旧格子
+                widget.setParent(None)
+                widget.deleteLater()
+        for column, name in enumerate(WEEKDAY_LABELS):
+            label = QLabel(name)
+            label.setObjectName("calendarWeekday")
+            label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self._grid.addWidget(label, 0, column)
+        self._grid.setRowStretch(0, 0)
+        today = now.date()
+        year, month = self._visible_month
+        for row, week in enumerate(weeks, start=1):
+            for column, day in enumerate(week):
+                cell = CalendarDayCell(
+                    self._day_plan(day),
+                    now=now,
+                    in_month=(day.month == month and day.year == year),
+                    is_today=(day == today),
+                    selected=(day == self._selected_date),
+                )
+                cell.day_clicked.connect(self._on_day_clicked)
+                cell.task_clicked.connect(self._open_task_editor)
+                self._grid.addWidget(cell, row, column)
+        # 周数在 4～6 之间变化：未使用的行 stretch 归零
+        for row in range(1, _MAX_GRID_ROWS):
+            self._grid.setRowStretch(row, 1 if row <= len(weeks) else 0)
+
+    def _rebuild_day_panel(self, now: datetime) -> None:
+        while self._sections_box.count() > 1:
+            item = self._sections_box.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.setParent(None)
+                widget.deleteLater()
+        day = self._selected_date
+        self._panel_title.setText(
+            f"{day.year}年{day.month}月{day.day}日 · "
+            f"{WEEKDAY_LABELS[day.weekday()]}"
+        )
+        plan = self._day_plan(day)
+        index = 0
+        index = self._add_section(
+            index, "计划任务", plan.planned, "planned",
+            "这一天暂未安排任务。", now,
+        )
+        self._add_section(
+            index, "当天截止", plan.due, "due",
+            "这一天没有任务截止。", now,
+        )
+
+    def _add_section(
+        self,
+        index: int,
+        title: str,
+        tasks,
+        kind: str,
+        empty_text: str,
+        now: datetime,
+    ) -> int:
+        header = QHBoxLayout()
+        title_label = QLabel(title)
+        title_label.setObjectName("sectionTitle")
+        header.addWidget(title_label)
+        if tasks:
+            count = QLabel(f"共 {len(tasks)} 项")
+            count.setObjectName("faintLabel")
+            header.addWidget(count)
+        header.addStretch(1)
+        header_widget = QWidget()
+        header_widget.setLayout(header)
+        self._sections_box.insertWidget(index, header_widget)
+        index += 1
+        if not tasks:
+            empty = QLabel(empty_text)
+            empty.setObjectName("emptyLabel")
+            self._sections_box.insertWidget(index, empty)
+            return index + 1
+        for task in tasks:
+            item = CalendarTaskItem(
+                task,
+                kind,
+                self._selected_date,
+                now,
+                goals=self._task_goals.get(task.id, []),
+                dependency_summary=self._dependency_summaries.get(task.id),
+            )
+            item.clicked.connect(self._open_task_editor)
+            self._sections_box.insertWidget(index, item)
+            index += 1
+        return index
+
+    # ---------- 交互 ----------
+
+    def _on_day_clicked(self, day: date) -> None:
+        self._selected_date = day
+        self.refresh()
+
+    def _shift_visible_month(self, delta: int) -> None:
+        """切换月份：选中日期优先保留同日，不存在时回落到该月最后一天。"""
+        year, month = shift_month(*self._visible_month, delta)
+        self._selected_date = clamp_day(year, month, self._selected_date.day)
+        self._visible_month = (year, month)
+        self.refresh()
+
+    def _on_today(self) -> None:
+        today = self._service.current_time().date()
+        self._selected_date = today
+        self._visible_month = (today.year, today.month)
+        self.refresh()
+
+    def _go_to_date(self, day: date) -> None:
+        self._selected_date = day
+        self._visible_month = (day.year, day.month)
+        self.refresh()
+
+    def _on_create_for_selected(self) -> None:
+        dialog = TaskDialog(
+            self._service,
+            parent=self,
+            dependency_service=self._dependency_service,
+            default_planned_date=self._selected_date,
+        )
+        if dialog.exec() == TaskDialog.DialogCode.Accepted:
+            self.refresh()
+        # 取消时不创建任务，也不改动日历状态
+
+    def _open_task_editor(self, task_id: int) -> None:
+        task = self._service.get_task(task_id)
+        if task is None:
+            self.refresh()
+            return
+        old_planned = task.planned_date
+        dialog = TaskDialog(
+            self._service,
+            task=task,
+            parent=self,
+            dependency_service=self._dependency_service,
+        )
+        if dialog.exec() != TaskDialog.DialogCode.Accepted:
+            return
+        updated = self._service.get_task(task_id)
+        if (
+            updated is not None
+            and updated.planned_date is not None
+            and updated.planned_date != old_planned
+        ):
+            # 修改计划日期后，日历立即移动到新日期
+            self._go_to_date(updated.planned_date)
+        else:
+            self.refresh()
