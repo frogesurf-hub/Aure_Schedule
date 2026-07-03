@@ -472,7 +472,7 @@ def test_linked_task_navigation_goes_to_overview(qapp, service, goal_service):
 
 from app.ui.dialogs.dependency_dialog import TaskDependencyDialog  # noqa: E402
 
-_DEP_COL = 7
+_DEP_COL = 8  # v0.5 起“计划”列插入在截止时间之后，依赖列后移一位
 
 
 def _dep_texts(page: TaskOverviewPage) -> dict[str, str]:

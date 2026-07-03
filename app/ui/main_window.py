@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 from app import __version__
 from app.services.goal_service import GoalService
 from app.services.task_service import TaskService
+from app.ui.pages.calendar_planning_page import CalendarPlanningPage
 from app.ui.pages.dashboard_page import DashboardPage
 from app.ui.pages.goal_center_page import GoalCenterPage
 from app.ui.pages.placeholder_page import PlaceholderPage
@@ -69,11 +70,14 @@ class MainWindow(QMainWindow):
         self._goal_center = GoalCenterPage(
             goal_service, scale_manager=scale_manager
         )
+        self._calendar = CalendarPlanningPage(
+            service,
+            dependency_service=dependency_service,
+            scale_manager=scale_manager,
+        )
         self._stack.addWidget(self._dashboard)
         self._stack.addWidget(self._overview)
-        self._stack.addWidget(
-            PlaceholderPage(NAV_ITEMS[2], scale_manager=scale_manager)
-        )
+        self._stack.addWidget(self._calendar)
         self._stack.addWidget(self._goal_center)
         for name in NAV_ITEMS[4:]:
             self._stack.addWidget(

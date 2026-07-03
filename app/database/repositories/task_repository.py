@@ -46,15 +46,17 @@ _INSERT_SQL = """
 INSERT INTO tasks (
     title, description, due_date, due_time, importance,
     status, created_at, updated_at, completed_at,
-    original_due_date, original_due_time, delay_count
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    original_due_date, original_due_time, delay_count,
+    planned_date, planned_time
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 """
 
 _UPDATE_SQL = """
 UPDATE tasks SET
     title = ?, description = ?, due_date = ?, due_time = ?, importance = ?,
     status = ?, created_at = ?, updated_at = ?, completed_at = ?,
-    original_due_date = ?, original_due_time = ?, delay_count = ?
+    original_due_date = ?, original_due_time = ?, delay_count = ?,
+    planned_date = ?, planned_time = ?
 WHERE id = ?
 """
 
@@ -105,6 +107,8 @@ def _task_params(task: Task) -> tuple:
         task.original_due_date.isoformat() if task.original_due_date else None,
         _time_to_str(task.original_due_time),
         task.delay_count,
+        task.planned_date.isoformat() if task.planned_date else None,
+        _time_to_str(task.planned_time),
     )
 
 
@@ -126,6 +130,11 @@ def _row_to_task(row) -> Task:
         ),
         original_due_time=_str_to_time(row["original_due_time"]),
         delay_count=int(row["delay_count"]),
+        planned_date=(
+            date.fromisoformat(row["planned_date"])
+            if row["planned_date"] else None
+        ),
+        planned_time=_str_to_time(row["planned_time"]),
     )
 
 
@@ -339,6 +348,33 @@ class TaskRepository:
         rows = self._db.query_all(
             sql, (TaskStatus.PENDING.value, start.isoformat(), end.isoformat())
         )
+        return [_row_to_task(row) for row in rows]
+
+    def list_planned_between(self, start: date, end: date) -> list[Task]:
+        """按计划日期范围查询（含已完成）。
+
+        排序即单日面板规则：有计划时间的在前并按时间升序，
+        无计划时间的按重要程度降序，最后按 id 稳定排序。
+        """
+        sql = (
+            "SELECT * FROM tasks WHERE planned_date IS NOT NULL"
+            " AND planned_date BETWEEN ? AND ?"
+            " ORDER BY planned_date ASC,"
+            " CASE WHEN planned_time IS NULL THEN 1 ELSE 0 END ASC,"
+            " planned_time ASC, importance DESC, id ASC"
+        )
+        rows = self._db.query_all(sql, (start.isoformat(), end.isoformat()))
+        return [_row_to_task(row) for row in rows]
+
+    def list_due_between(self, start: date, end: date) -> list[Task]:
+        """按截止日期范围查询（含已完成），排序同“当天截止”区块规则。"""
+        sql = (
+            "SELECT * FROM tasks WHERE due_date BETWEEN ? AND ?"
+            " ORDER BY due_date ASC,"
+            " CASE WHEN due_time IS NULL THEN 1 ELSE 0 END ASC,"
+            " due_time ASC, importance DESC, id ASC"
+        )
+        rows = self._db.query_all(sql, (start.isoformat(), end.isoformat()))
         return [_row_to_task(row) for row in rows]
 
     def list_delay_history(self, task_id: int) -> list[TaskDelayHistory]:

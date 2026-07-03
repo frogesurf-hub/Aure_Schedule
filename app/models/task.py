@@ -87,6 +87,10 @@ class Task:
     original_due_date: date | None = None
     original_due_time: time | None = None
     delay_count: int = 0
+    # v0.5 计划安排：准备在哪天、什么时间处理；与截止安排严格分离，
+    # 不参与逾期 / 延期判定，也不影响任务状态。
+    planned_date: date | None = None
+    planned_time: time | None = None
 
     @property
     def is_completed(self) -> bool:
