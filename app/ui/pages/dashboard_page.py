@@ -24,6 +24,7 @@ from app.services.task_dependency_service import TaskDependencyService
 from app.services.task_service import TaskService
 from app.ui.dialogs.task_dialog import TaskDialog
 from app.ui.scaling import UiScaleManager, spx
+from app.ui.widgets.decorations import PageTitleRule
 from app.ui.widgets.scale_control import UiScaleControl
 
 WEEKDAYS = ("星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日")
@@ -87,6 +88,9 @@ class DashboardPage(QWidget):
             header.addSpacing(10)
             header.addWidget(UiScaleControl(self._scale_manager))
         layout.addLayout(header)
+
+        self._title_rule = PageTitleRule()
+        layout.addWidget(self._title_rule)
 
         stats_row = QHBoxLayout()
         stats_row.setSpacing(14)
@@ -173,6 +177,11 @@ class DashboardPage(QWidget):
         scroll.setWidget(container)
         section_layout.addWidget(scroll, 1)
         layout.addWidget(upcoming_section, 1)
+
+    def apply_ui_scale(self) -> None:
+        """按当前全局缩放重设代码内尺寸（基准值 × 倍率，不累乘）。"""
+        self._title_rule.apply_ui_scale()
+        self._overdue_scroll.setMaximumHeight(spx(150))
 
     def _make_stat_card(self, caption: str) -> tuple[QFrame, QLabel]:
         card = QFrame()
@@ -264,7 +273,7 @@ class DashboardPage(QWidget):
         self._goal_overview = goals
         if not goals:
             self._goal_count_label.setText("")
-            empty = QLabel("暂无进行中目标，慢慢确定下一段航向。")
+            empty = QLabel("暂无进行中目标，先写下新的一页。")
             empty.setObjectName("emptyLabel")
             empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
             empty.setContentsMargins(0, 10, 0, 10)
@@ -352,7 +361,7 @@ class DashboardPage(QWidget):
         self._clear_rows(self._upcoming_layout)
         if not tasks:
             self._upcoming_count_label.setText("")
-            empty = QLabel("未来 7 天暂无待办任务，航线平稳。")
+            empty = QLabel("未来 7 天暂无待办任务，日程安然。")
             empty.setObjectName("emptyLabel")
             empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
             empty.setContentsMargins(0, 24, 0, 24)
@@ -381,7 +390,13 @@ class DashboardPage(QWidget):
         importance = QLabel(
             f"{importance_stars(task.importance)} {importance_label(task.importance)}"
         )
-        importance.setObjectName("sectionTitle" if task.importance >= 4 else "mutedLabel")
+        # 5 星星标与“极高”文字用深古金强调；4 星保持章节标题色；其余降噪
+        if task.importance == 5:
+            importance.setObjectName("importanceTop")
+        elif task.importance == 4:
+            importance.setObjectName("sectionTitle")
+        else:
+            importance.setObjectName("mutedLabel")
         box.addWidget(date_label)
         box.addWidget(title_label, 1)
         badge = self._waiting_badge(task)

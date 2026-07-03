@@ -35,7 +35,12 @@ from app.services.goal_service import GoalService, GoalServiceError
 from app.ui.dialogs.goal_dialog import GoalDialog
 from app.ui.dialogs.linked_tasks_dialog import LinkedTasksDialog
 from app.ui.scaling import UiScaleManager, spx
-from app.ui.theme import COLOR_TEXT_COMPLETED, COLOR_TEXT_MUTED
+from app.ui.theme import (
+    COLOR_BRANCH_GREEN,
+    COLOR_TEXT_COMPLETED,
+    COLOR_TEXT_MUTED,
+)
+from app.ui.widgets.decorations import PageTitleRule
 from app.ui.widgets.scale_control import UiScaleControl
 
 _COLUMNS = (
@@ -66,6 +71,7 @@ class GoalCenterPage(QWidget):
     def apply_ui_scale(self) -> None:
         """按当前全局缩放重设表格行高（基准值 × 倍率，不累乘）。"""
         self._table.verticalHeader().setDefaultSectionSize(spx(42))
+        self._title_rule.apply_ui_scale()
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
@@ -85,6 +91,9 @@ class GoalCenterPage(QWidget):
             header.addSpacing(10)
             header.addWidget(UiScaleControl(self._scale_manager))
         layout.addLayout(header)
+
+        self._title_rule = PageTitleRule()
+        layout.addWidget(self._title_rule)
 
         filters = QHBoxLayout()
         filters.setSpacing(8)
@@ -249,7 +258,7 @@ class GoalCenterPage(QWidget):
             elif goal.is_archived:
                 item.setForeground(QColor(COLOR_TEXT_MUTED))
             elif column in (0, 1):
-                item.setForeground(QColor("#AEB8F0"))
+                item.setForeground(QColor(COLOR_BRANCH_GREEN))
             elif column in (7, 8, 9):
                 item.setForeground(QColor(COLOR_TEXT_MUTED))
             self._table.setItem(row, column, item)

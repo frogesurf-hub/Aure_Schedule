@@ -1,6 +1,6 @@
 """用户级设置存储（JSON）。
 
-设置文件位于 %APPDATA%\\Space_Schedule\\settings\\settings.json，
+设置文件位于 %APPDATA%\\Aure_Schedule\\settings\\settings.json，
 绝不写入项目目录，也不触碰 SQLite 业务数据。
 读取异常时安全回退到默认值，程序不会崩溃。
 """

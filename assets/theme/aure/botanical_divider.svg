@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 140 16">
+  <!-- Aure Journal：侧栏品牌区下方的浅古金枝条分隔（自制线稿，低对比） -->
+  <g stroke="#D0B071" stroke-width="1.1" fill="none" stroke-linecap="round" opacity="0.9">
+    <path d="M6 9 Q 70 5 134 9"/>
+  </g>
+  <g fill="#D0B071" opacity="0.75">
+    <path d="M34 8 q-5 -6 -12 -5 q4 6 12 5 z"/>
+    <path d="M52 7.4 q-5 6 -12 5 q4 -6 12 -5 z"/>
+    <path d="M88 7.4 q5 6 12 5 q-4 -6 -12 -5 z"/>
+    <path d="M106 8 q5 -6 12 -5 q-4 6 -12 5 z"/>
+    <circle cx="70" cy="7.2" r="2.2"/>
+  </g>
+</svg>

@@ -1,4 +1,4 @@
-"""Space_Schedule 启动入口。
+"""Aure Schedule 启动入口。
 
 用法（项目根目录）：
     .\\.venv\\Scripts\\python.exe run.py

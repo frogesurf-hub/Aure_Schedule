@@ -1,6 +1,6 @@
 """集中式日志配置。
 
-日志文件写入 %APPDATA%\\Space_Schedule\\logs\\，滚动保留，UTF-8 编码。
+日志文件写入 %APPDATA%\\Aure_Schedule\\logs\\，滚动保留，UTF-8 编码。
 业务模块通过 get_logger(名称) 获取日志器；只有应用入口调用 setup_logging()，
 因此 pytest 环境下不会向用户日志目录写入文件。
 """
@@ -11,8 +11,8 @@ from logging.handlers import RotatingFileHandler
 
 from app.config.paths import get_logs_dir
 
-LOGGER_NAME = "space_schedule"
-LOG_FILE_NAME = "space_schedule.log"
+LOGGER_NAME = "aure_schedule"
+LOG_FILE_NAME = "aure_schedule.log"
 
 _LOG_FORMAT = "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
 _DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
@@ -33,6 +33,6 @@ def setup_logging(level: int = logging.INFO) -> None:
 
 
 def get_logger(name: str) -> logging.Logger:
-    """获取 space_schedule 命名空间下的子日志器。"""
+    """获取 aure_schedule 命名空间下的子日志器。"""
     short = name.removeprefix("app.")
     return logging.getLogger(f"{LOGGER_NAME}.{short}")

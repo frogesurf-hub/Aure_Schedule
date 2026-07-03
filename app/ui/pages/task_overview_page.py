@@ -42,9 +42,11 @@ from app.ui.dialogs.postpone_dialog import PostponeDialog
 from app.ui.dialogs.task_dialog import TaskDialog
 from app.ui.scaling import UiScaleManager, spx
 from app.ui.theme import (
+    COLOR_OVERDUE_TEXT,
     COLOR_TEXT_COMPLETED,
     importance_row_background,
 )
+from app.ui.widgets.decorations import PageTitleRule
 from app.ui.widgets.scale_control import UiScaleControl
 
 _COLUMNS = (
@@ -52,8 +54,10 @@ _COLUMNS = (
     "延期", "依赖", "重要程度", "创建时间", "最后修改",
 )
 _DESC_SUMMARY_LEN = 24
-_COLOR_OVERDUE = "#D08A97"
-_COLOR_OVERDUE_BG = QColor(88, 31, 44, 72)
+# 逾期行：砖红风险色优先于星级背景（状态高于重要性）
+_COLOR_OVERDUE = COLOR_OVERDUE_TEXT
+_COLOR_OVERDUE_SOFT = "#6E4237"          # 逾期行普通列的深褐红墨水
+_COLOR_OVERDUE_BG = QColor(156, 72, 56, 60)
 
 
 class _TaskRowDelegate(QStyledItemDelegate):
@@ -138,6 +142,9 @@ class TaskOverviewPage(QWidget):
             header.addSpacing(10)
             header.addWidget(UiScaleControl(self._scale_manager))
         layout.addLayout(header)
+
+        self._title_rule = PageTitleRule()
+        layout.addWidget(self._title_rule)
 
         # 筛选与操作分两行，避免高缩放比例下控件被挤压到不可读
         toolbar = QHBoxLayout()
@@ -239,6 +246,7 @@ class TaskOverviewPage(QWidget):
         self._table.verticalHeader().setDefaultSectionSize(spx(38))
         self._table.setColumnWidth(1, spx(180))
         self._table.setColumnWidth(3, spx(140))
+        self._title_rule.apply_ui_scale()
 
     def _current_status(self) -> TaskViewStatus:
         return TaskViewStatus(self._status_combo.currentData())
@@ -340,7 +348,7 @@ class TaskOverviewPage(QWidget):
                     item.setFont(font)
             elif view_status is TaskViewStatus.OVERDUE:
                 item.setBackground(_COLOR_OVERDUE_BG)
-                color = _COLOR_OVERDUE if col in (0, 4, 5) else "#D6B8C0"
+                color = _COLOR_OVERDUE if col in (0, 4, 5) else _COLOR_OVERDUE_SOFT
                 item.setForeground(QColor(color))
             elif importance_bg is not None:
                 item.setBackground(importance_bg)

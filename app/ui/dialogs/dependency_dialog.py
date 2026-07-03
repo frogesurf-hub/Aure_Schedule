@@ -34,7 +34,7 @@ from app.services.task_dependency_service import TaskDependencyService
 from app.services.task_service import TaskService
 from app.ui.scaling import spx
 from app.ui.theme import (
-    COLOR_ACCENT_SOFT,
+    COLOR_ACCENT,
     COLOR_CARD,
     COLOR_DELAYED_TEXT,
     COLOR_OVERDUE_TEXT,
@@ -57,7 +57,7 @@ _STATUS_COLORS: dict[TaskViewStatus, str] = {
     TaskViewStatus.COMPLETED: COLOR_TEXT_COMPLETED,
     TaskViewStatus.OVERDUE: COLOR_OVERDUE_TEXT,
     TaskViewStatus.DELAYED: COLOR_DELAYED_TEXT,
-    TaskViewStatus.INCOMPLETE: COLOR_ACCENT_SOFT,
+    TaskViewStatus.INCOMPLETE: COLOR_ACCENT,
 }
 
 
