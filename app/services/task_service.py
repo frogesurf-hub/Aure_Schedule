@@ -18,6 +18,7 @@ from app.models.task import (
     TaskDelayHistory,
     TaskOverdueEvent,
     TaskSortKey,
+    TaskSource,
     TaskStatus,
     TaskViewStatus,
 )
@@ -328,6 +329,10 @@ class TaskService:
         # 计划日期清空时计划时间随之清空（_normalize_plan 已保证）
         task.planned_date = plan_date
         task.planned_time = plan_time
+        # 单独编辑周期实例 = 只改本次，并标记 override，
+        # 之后规则编辑不得重建该实例（不反向改动规则本身）
+        if task.is_recurrence_instance:
+            task.is_recurrence_override = True
         task.updated_at = self._now(now)
         try:
             self._repo.update(
@@ -397,6 +402,9 @@ class TaskService:
             task.original_due_time = old_time
         task.due_date = new_date
         task.delay_count += 1
+        # 延期的周期实例标记 override，防止规则编辑覆盖延期结果
+        if task.is_recurrence_instance:
+            task.is_recurrence_override = True
         task.updated_at = current
         self._repo.postpone(task, old_date, old_time, current, was_overdue)
         logger.info(
@@ -438,7 +446,7 @@ class TaskService:
         return self._link_repo.list_goals_for_tasks(ids)
 
     def replace_task_goals(self, task_id: int, goal_ids) -> None:
-        self._must_get(task_id)
+        task = self._must_get(task_id)
         if self._link_repo is None:
             raise TaskServiceError("任务关联服务尚未配置。")
         try:
@@ -447,6 +455,11 @@ class TaskService:
             )
         except ValueError as exc:
             raise TaskValidationError(str(exc)) from None
+        # 单独修改周期实例的目标关联同样视为 override
+        if task.is_recurrence_instance and not task.is_recurrence_override:
+            task.is_recurrence_override = True
+            task.updated_at = self._now()
+            self._repo.update(task)
 
     def get_overdue_events(
         self, task_id: int | None = None
@@ -467,37 +480,66 @@ class TaskService:
                 created_or_existing += 1
         return created_or_existing
 
+    @staticmethod
+    def _filter_by_source(tasks, source: "TaskSource", today: date) -> list[Task]:
+        """按“任务来源”过滤（不改数据，仅展示）。
+
+        - REGULAR：仅普通任务（非周期实例）；
+        - RECURRING_ALL：全部周期实例；
+        - RECURRING_PENDING：未完成且发生日期<=今天的周期实例
+          （覆盖今天应做、逾期、延期、等待前置；不含未来与已完成）；
+        - ALL：不过滤。
+        """
+        source = TaskSource(source)
+        if source is TaskSource.ALL:
+            return list(tasks)
+        if source is TaskSource.REGULAR:
+            return [t for t in tasks if not t.is_recurrence_instance]
+        if source is TaskSource.RECURRING_ALL:
+            return [t for t in tasks if t.is_recurrence_instance]
+        return [
+            t for t in tasks
+            if t.is_recurrence_instance
+            and not t.is_completed
+            and t.recurrence_occurrence_date is not None
+            and t.recurrence_occurrence_date <= today
+        ]
+
     def list_tasks(
         self,
         status: TaskStatus | TaskViewStatus | str | None = None,
         sort: TaskSortKey | str = TaskSortKey.DUE_DATE,
         descending: bool | None = None,
         now: datetime | None = None,
+        source: "TaskSource | str | None" = None,
     ) -> list[Task]:
         current = self._now(now)
         self.reconcile_overdue_events(current)
         selected = _normalize_view_filter(status)
 
         if selected in (TaskStatus.PENDING, TaskViewStatus.INCOMPLETE):
-            return self._repo.list_tasks(
+            tasks = self._repo.list_tasks(
                 status=TaskStatus.PENDING, sort=sort, descending=descending
             )
-        if selected in (TaskStatus.COMPLETED, TaskViewStatus.COMPLETED):
-            return self._repo.list_tasks(
+        elif selected in (TaskStatus.COMPLETED, TaskViewStatus.COMPLETED):
+            tasks = self._repo.list_tasks(
                 status=TaskStatus.COMPLETED, sort=sort, descending=descending
             )
+        else:
+            tasks = self._repo.list_tasks(sort=sort, descending=descending)
+            if selected is TaskViewStatus.DELAYED:
+                tasks = [
+                    task for task in tasks
+                    if task.view_status(current) is TaskViewStatus.DELAYED
+                ]
+            elif selected is TaskViewStatus.OVERDUE:
+                tasks = [
+                    task for task in tasks
+                    if task.view_status(current) is TaskViewStatus.OVERDUE
+                ]
 
-        tasks = self._repo.list_tasks(sort=sort, descending=descending)
-        if selected is TaskViewStatus.DELAYED:
-            return [
-                task for task in tasks
-                if task.view_status(current) is TaskViewStatus.DELAYED
-            ]
-        if selected is TaskViewStatus.OVERDUE:
-            return [
-                task for task in tasks
-                if task.view_status(current) is TaskViewStatus.OVERDUE
-            ]
+        if source is not None:
+            tasks = self._filter_by_source(tasks, source, current.date())
         return tasks
 
     # ---------- v0.5 日历计划 ----------

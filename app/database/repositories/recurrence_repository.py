@@ -1,0 +1,227 @@
+"""周期规则仓储：规则、目标关联与“跳过本次”例外的 SQL。"""
+from __future__ import annotations
+
+import json
+from datetime import date, datetime, time
+
+from app.database.connection import Database
+from app.models.goal import Goal
+from app.models.recurrence import (
+    RecurrenceRule,
+    RecurrenceStatus,
+    RecurrenceType,
+)
+
+_DATETIME_FORMAT = "%Y-%m-%d %H:%M:%S"
+
+_INSERT_SQL = """
+INSERT INTO recurrence_rules (
+    title, description, importance, recurrence_type,
+    start_date, end_date, weekly_days_json, monthly_day,
+    planned_time, due_offset_days, due_time, status,
+    created_at, updated_at, paused_at, archived_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+"""
+
+_UPDATE_SQL = """
+UPDATE recurrence_rules SET
+    title = ?, description = ?, importance = ?, recurrence_type = ?,
+    start_date = ?, end_date = ?, weekly_days_json = ?, monthly_day = ?,
+    planned_time = ?, due_offset_days = ?, due_time = ?, status = ?,
+    created_at = ?, updated_at = ?, paused_at = ?, archived_at = ?
+WHERE id = ?
+"""
+
+
+def _dt_to_str(value: datetime | None) -> str | None:
+    return value.strftime(_DATETIME_FORMAT) if value is not None else None
+
+
+def _str_to_dt(value: str | None) -> datetime | None:
+    return datetime.strptime(value, _DATETIME_FORMAT) if value else None
+
+
+def _time_to_str(value: time | None) -> str | None:
+    return value.strftime("%H:%M") if value is not None else None
+
+
+def _str_to_time(value: str | None) -> time | None:
+    return time.fromisoformat(value) if value else None
+
+
+def _rule_params(rule: RecurrenceRule) -> tuple:
+    return (
+        rule.title,
+        rule.description,
+        rule.importance,
+        rule.recurrence_type.value,
+        rule.start_date.isoformat(),
+        rule.end_date.isoformat() if rule.end_date else None,
+        json.dumps(sorted(rule.weekly_days)) if rule.weekly_days else None,
+        rule.monthly_day,
+        _time_to_str(rule.planned_time),
+        rule.due_offset_days,
+        _time_to_str(rule.due_time),
+        rule.status.value,
+        _dt_to_str(rule.created_at),
+        _dt_to_str(rule.updated_at),
+        _dt_to_str(rule.paused_at),
+        _dt_to_str(rule.archived_at),
+    )
+
+
+def _row_to_rule(row) -> RecurrenceRule:
+    weekly_raw = row["weekly_days_json"]
+    return RecurrenceRule(
+        id=int(row["id"]),
+        title=row["title"],
+        description=row["description"],
+        importance=int(row["importance"]),
+        recurrence_type=RecurrenceType(row["recurrence_type"]),
+        start_date=date.fromisoformat(row["start_date"]),
+        end_date=(
+            date.fromisoformat(row["end_date"]) if row["end_date"] else None
+        ),
+        weekly_days=(
+            tuple(int(day) for day in json.loads(weekly_raw))
+            if weekly_raw else ()
+        ),
+        monthly_day=(
+            int(row["monthly_day"]) if row["monthly_day"] is not None else None
+        ),
+        planned_time=_str_to_time(row["planned_time"]),
+        due_offset_days=int(row["due_offset_days"]),
+        due_time=_str_to_time(row["due_time"]),
+        status=RecurrenceStatus(row["status"]),
+        created_at=_str_to_dt(row["created_at"]),
+        updated_at=_str_to_dt(row["updated_at"]),
+        paused_at=_str_to_dt(row["paused_at"]),
+        archived_at=_str_to_dt(row["archived_at"]),
+    )
+
+
+class RecurrenceRuleRepository:
+    def __init__(self, db: Database):
+        self._db = db
+
+    # ---------- 规则 CRUD ----------
+
+    def insert(self, rule: RecurrenceRule, goal_ids=()) -> RecurrenceRule:
+        with self._db.transaction() as conn:
+            cursor = conn.execute(_INSERT_SQL, _rule_params(rule))
+            rule.id = cursor.lastrowid
+            self._replace_goal_links(conn, rule.id, goal_ids, rule.created_at)
+        return rule
+
+    def update(self, rule: RecurrenceRule, goal_ids=None) -> None:
+        with self._db.transaction() as conn:
+            conn.execute(_UPDATE_SQL, _rule_params(rule) + (rule.id,))
+            if goal_ids is not None:
+                self._replace_goal_links(
+                    conn, rule.id, goal_ids, rule.updated_at
+                )
+
+    def get(self, rule_id: int) -> RecurrenceRule | None:
+        row = self._db.query_one(
+            "SELECT * FROM recurrence_rules WHERE id = ?", (rule_id,)
+        )
+        return _row_to_rule(row) if row is not None else None
+
+    def list_rules(
+        self, include_archived: bool = False
+    ) -> list[RecurrenceRule]:
+        sql = "SELECT * FROM recurrence_rules"
+        if not include_archived:
+            sql += " WHERE status != 'archived'"
+        sql += " ORDER BY status ASC, start_date ASC, id ASC"
+        return [_row_to_rule(row) for row in self._db.query_all(sql)]
+
+    def list_active_rules(self) -> list[RecurrenceRule]:
+        rows = self._db.query_all(
+            "SELECT * FROM recurrence_rules WHERE status = 'active'"
+            " ORDER BY start_date ASC, id ASC"
+        )
+        return [_row_to_rule(row) for row in rows]
+
+    def get_rules_for_ids(self, rule_ids) -> dict[int, RecurrenceRule]:
+        ids = tuple({int(rule_id) for rule_id in rule_ids})
+        if not ids:
+            return {}
+        placeholders = ", ".join("?" for _ in ids)
+        rows = self._db.query_all(
+            f"SELECT * FROM recurrence_rules WHERE id IN ({placeholders})",
+            ids,
+        )
+        return {int(row["id"]): _row_to_rule(row) for row in rows}
+
+    # ---------- 目标关联 ----------
+
+    def _replace_goal_links(
+        self, conn, rule_id: int, goal_ids, timestamp: datetime
+    ) -> None:
+        conn.execute(
+            "DELETE FROM recurrence_rule_goal_links WHERE rule_id = ?",
+            (rule_id,),
+        )
+        stamp = _dt_to_str(timestamp)
+        for goal_id in dict.fromkeys(int(g) for g in goal_ids or ()):
+            conn.execute(
+                "INSERT INTO recurrence_rule_goal_links"
+                " (rule_id, goal_id, created_at) VALUES (?, ?, ?)",
+                (rule_id, goal_id, stamp),
+            )
+
+    def list_goal_ids(self, rule_id: int) -> list[int]:
+        rows = self._db.query_all(
+            "SELECT goal_id FROM recurrence_rule_goal_links"
+            " WHERE rule_id = ? ORDER BY goal_id ASC",
+            (rule_id,),
+        )
+        return [int(row["goal_id"]) for row in rows]
+
+    def list_goals_for_rules(self, rule_ids) -> dict[int, list[Goal]]:
+        ids = tuple({int(rule_id) for rule_id in rule_ids})
+        result: dict[int, list[Goal]] = {rule_id: [] for rule_id in ids}
+        if not ids:
+            return result
+        placeholders = ", ".join("?" for _ in ids)
+        rows = self._db.query_all(
+            f"""
+            SELECT links.rule_id AS rule_id, goals.*
+            FROM recurrence_rule_goal_links AS links
+            JOIN goals ON goals.id = links.goal_id
+            WHERE links.rule_id IN ({placeholders})
+            ORDER BY links.rule_id ASC, goals.id ASC
+            """,
+            ids,
+        )
+        from app.database.repositories.goal_repository import _row_to_goal
+
+        for row in rows:
+            result[int(row["rule_id"])].append(_row_to_goal(row))
+        return result
+
+    # ---------- 跳过例外 ----------
+
+    def add_skip_exception(
+        self,
+        rule_id: int,
+        occurrence_date: date,
+        now: datetime,
+        note: str | None = None,
+    ) -> None:
+        with self._db.transaction() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO recurrence_exceptions"
+                " (rule_id, occurrence_date, exception_type, created_at, note)"
+                " VALUES (?, ?, 'skip', ?, ?)",
+                (rule_id, occurrence_date.isoformat(), _dt_to_str(now), note),
+            )
+
+    def skipped_dates(self, rule_id: int) -> set[date]:
+        rows = self._db.query_all(
+            "SELECT occurrence_date AS d FROM recurrence_exceptions"
+            " WHERE rule_id = ? AND exception_type = 'skip'",
+            (rule_id,),
+        )
+        return {date.fromisoformat(row["d"]) for row in rows}

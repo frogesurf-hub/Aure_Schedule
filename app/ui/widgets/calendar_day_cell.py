@@ -46,16 +46,24 @@ class _TaskSummaryLabel(QLabel):
 
 
 def _entry_prefix(task: Task, day: date, now: datetime) -> tuple[str, str]:
-    """返回摘要行 (前缀, objectName)：文字前缀保证不依赖颜色表达状态。"""
+    """返回摘要行 (前缀, objectName)：文字前缀保证不依赖颜色表达状态。
+
+    周期实例附加“↻”来源标记，但状态前缀（✓ / ! / 止）始终在前，
+    不被周期标记盖过。
+    """
     if task.is_completed:
-        return "✓ ", "cellTaskCompleted"
-    if task.is_overdue(now):
-        return "! ", "cellTaskOverdue"
-    if task.due_date == day:
-        return "止 ", "cellTaskDue"
-    if task.planned_date == day and task.planned_time is not None:
-        return f"{task.planned_time:%H:%M} ", "cellTask"
-    return "· ", "cellTask"
+        prefix, name = "✓ ", "cellTaskCompleted"
+    elif task.is_overdue(now):
+        prefix, name = "! ", "cellTaskOverdue"
+    elif task.due_date == day:
+        prefix, name = "止 ", "cellTaskDue"
+    elif task.planned_date == day and task.planned_time is not None:
+        prefix, name = f"{task.planned_time:%H:%M} ", "cellTask"
+    else:
+        prefix, name = "· ", "cellTask"
+    if task.is_recurrence_instance:
+        prefix += "↻"
+    return prefix, name
 
 
 def _truncate(text: str) -> str:

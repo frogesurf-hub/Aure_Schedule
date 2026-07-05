@@ -351,11 +351,23 @@ class DashboardPage(QWidget):
         duration.setObjectName("overdueMeta")
         box.addWidget(due_label)
         box.addWidget(title, 1)
+        recurrence = self._recurrence_tag(task)
+        if recurrence is not None:
+            box.addWidget(recurrence)
         badge = self._waiting_badge(task)
         if badge is not None:
             box.addWidget(badge)
         box.addWidget(duration)
         return row
+
+    @staticmethod
+    def _recurrence_tag(task: Task) -> QLabel | None:
+        """周期实例的轻量来源标记；普通任务返回 None。"""
+        if not task.is_recurrence_instance:
+            return None
+        tag = QLabel("↻ 周期")
+        tag.setObjectName("recurrenceTag")
+        return tag
 
     def _rebuild_upcoming(self, tasks: list[Task]) -> None:
         self._clear_rows(self._upcoming_layout)
@@ -399,6 +411,9 @@ class DashboardPage(QWidget):
             importance.setObjectName("mutedLabel")
         box.addWidget(date_label)
         box.addWidget(title_label, 1)
+        recurrence = self._recurrence_tag(task)
+        if recurrence is not None:
+            box.addWidget(recurrence)
         badge = self._waiting_badge(task)
         if badge is not None:
             box.addWidget(badge)

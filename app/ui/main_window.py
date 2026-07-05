@@ -20,11 +20,20 @@ from app.ui.pages.calendar_planning_page import CalendarPlanningPage
 from app.ui.pages.dashboard_page import DashboardPage
 from app.ui.pages.goal_center_page import GoalCenterPage
 from app.ui.pages.placeholder_page import PlaceholderPage
+from app.ui.pages.recurring_tasks_page import RecurringTasksPage
 from app.ui.pages.task_overview_page import TaskOverviewPage
 from app.ui.scaling import UiScaleManager, spx
 from app.ui.widgets.decorations import BRAND_DIVIDER_SVG, BotanicalOrnament
 
-NAV_ITEMS = ("首页", "任务总览", "日历计划", "目标中心", "周总结", "忏悔页", "设置")
+NAV_ITEMS = (
+    "首页", "任务总览", "日历计划", "周期任务",
+    "目标中心", "周总结", "忏悔页", "设置",
+)
+# 各页面在 stack / nav 中的固定索引，供导航跳转使用
+NAV_OVERVIEW = 1
+NAV_CALENDAR = 2
+NAV_RECURRING = 3
+NAV_GOALS = 4
 _SIDEBAR_WIDTH = 188
 
 
@@ -35,12 +44,14 @@ class MainWindow(QMainWindow):
         goal_service: GoalService,
         dependency_service=None,
         scale_manager: UiScaleManager | None = None,
+        recurring_service=None,
     ):
         super().__init__()
         self._service = service
         self._goal_service = goal_service
         self._dependency_service = dependency_service
         self._scale_manager = scale_manager
+        self._recurring_service = recurring_service
         self.setWindowTitle("Aure Schedule")
         # 初始窗口随当前缩放放大；最小尺寸保持固定，避免小屏无法缩窗
         self.resize(spx(1160), spx(740))
@@ -66,6 +77,7 @@ class MainWindow(QMainWindow):
             service,
             dependency_service=dependency_service,
             scale_manager=scale_manager,
+            recurring_service=recurring_service,
         )
         self._goal_center = GoalCenterPage(
             goal_service, scale_manager=scale_manager
@@ -74,12 +86,21 @@ class MainWindow(QMainWindow):
             service,
             dependency_service=dependency_service,
             scale_manager=scale_manager,
+            recurring_service=recurring_service,
         )
-        self._stack.addWidget(self._dashboard)
-        self._stack.addWidget(self._overview)
-        self._stack.addWidget(self._calendar)
-        self._stack.addWidget(self._goal_center)
-        for name in NAV_ITEMS[4:]:
+        self._recurring_page = (
+            RecurringTasksPage(
+                recurring_service, service, scale_manager=scale_manager
+            )
+            if recurring_service is not None
+            else PlaceholderPage("周期任务", scale_manager=scale_manager)
+        )
+        self._stack.addWidget(self._dashboard)      # 0 首页
+        self._stack.addWidget(self._overview)        # 1 任务总览
+        self._stack.addWidget(self._calendar)        # 2 日历计划
+        self._stack.addWidget(self._recurring_page)  # 3 周期任务
+        self._stack.addWidget(self._goal_center)     # 4 目标中心
+        for name in NAV_ITEMS[5:]:
             self._stack.addWidget(
                 PlaceholderPage(name, scale_manager=scale_manager)
             )
@@ -88,15 +109,24 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(central)
 
         self._dashboard.view_all_requested.connect(
-            lambda: self._nav.setCurrentRow(1)
+            lambda: self._nav.setCurrentRow(NAV_OVERVIEW)
         )
         self._dashboard.view_goals_requested.connect(
-            lambda: self._nav.setCurrentRow(3)
+            lambda: self._nav.setCurrentRow(NAV_GOALS)
         )
         self._goal_center.view_tasks_requested.connect(
-            lambda: self._nav.setCurrentRow(1)
+            lambda: self._nav.setCurrentRow(NAV_OVERVIEW)
         )
         self._goal_center.goals_changed.connect(self._dashboard.refresh)
+        # 任务总览 -> 周期任务页面（管理入口 / 查看所属规则）
+        self._overview.manage_recurring_requested.connect(
+            lambda: self._nav.setCurrentRow(NAV_RECURRING)
+        )
+        self._overview.view_rule_requested.connect(self._on_view_rule)
+        if recurring_service is not None:
+            # 周期规则变化后刷新其它页面；近期实例“前往日历”跳转
+            self._recurring_page.rules_changed.connect(self._on_rules_changed)
+            self._recurring_page.go_to_calendar.connect(self._on_go_to_calendar)
         self._nav.currentRowChanged.connect(self._on_nav_changed)
         self._nav.setCurrentRow(0)
         if scale_manager is not None:
@@ -149,6 +179,24 @@ class MainWindow(QMainWindow):
         refresh = getattr(page, "refresh", None)
         if callable(refresh):
             refresh()
+
+    def _on_view_rule(self, rule_id: int) -> None:
+        """从任务实例“查看所属规则”：切到周期任务页并选中该规则。"""
+        self._nav.setCurrentRow(NAV_RECURRING)
+        select = getattr(self._recurring_page, "select_rule", None)
+        if callable(select):
+            select(rule_id)
+
+    def _on_rules_changed(self) -> None:
+        """周期规则变化后刷新受影响的其它页面（不动日历未来实例语义）。"""
+        for page in (self._dashboard, self._overview, self._calendar):
+            page.refresh()
+
+    def _on_go_to_calendar(self, day) -> None:
+        self._nav.setCurrentRow(NAV_CALENDAR)
+        go = getattr(self._calendar, "go_to_date", None)
+        if callable(go):
+            go(day)
 
     def _on_scale_changed(self, _percent: int) -> None:
         """全局缩放变化：样式表已由管理器重建，这里更新代码内尺寸。"""

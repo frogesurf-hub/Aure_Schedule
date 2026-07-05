@@ -44,6 +44,23 @@ class TaskSortKey(Enum):
     CREATED_AT = "created_at"
 
 
+class TaskSource(str, Enum):
+    """任务总览的“任务来源”筛选，仅用于展示过滤，不写入数据库。"""
+
+    REGULAR = "regular"                       # 普通任务（recurrence_rule_id 为空）
+    RECURRING_PENDING = "recurring_pending"   # 待处理周期实例：未完成且发生日期<=今天
+    RECURRING_ALL = "recurring_all"           # 全部周期实例
+    ALL = "all"                               # 普通任务 + 全部周期实例
+
+
+TASK_SOURCE_LABELS: dict["TaskSource", str] = {
+    TaskSource.REGULAR: "常规任务",
+    TaskSource.RECURRING_PENDING: "待处理周期任务",
+    TaskSource.RECURRING_ALL: "全部周期实例",
+    TaskSource.ALL: "所有任务",
+}
+
+
 DEFAULT_SORT_DESCENDING: dict[TaskSortKey, bool] = {
     TaskSortKey.DUE_DATE: False,
     TaskSortKey.IMPORTANCE: True,
@@ -91,6 +108,15 @@ class Task:
     # 不参与逾期 / 延期判定，也不影响任务状态。
     planned_date: date | None = None
     planned_time: time | None = None
+    # v0.6 周期实例来源：来自哪个规则、原本发生在哪一天、
+    # 是否被用户单独修改过（override 后不再被规则编辑重建）。
+    recurrence_rule_id: int | None = None
+    recurrence_occurrence_date: date | None = None
+    is_recurrence_override: bool = False
+
+    @property
+    def is_recurrence_instance(self) -> bool:
+        return self.recurrence_rule_id is not None
 
     @property
     def is_completed(self) -> bool:

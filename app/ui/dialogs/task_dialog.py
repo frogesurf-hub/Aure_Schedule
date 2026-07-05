@@ -3,11 +3,13 @@ from __future__ import annotations
 
 from PySide6.QtCore import QDate, Qt, QTime
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QDateEdit,
     QDialog,
     QFormLayout,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -16,6 +18,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QTextEdit,
     QVBoxLayout,
     QWidget,
@@ -54,15 +57,18 @@ class TaskDialog(QDialog):
         parent: QWidget | None = None,
         dependency_service: TaskDependencyService | None = None,
         default_planned_date=None,
+        recurring_service=None,
     ):
         super().__init__(parent)
         self._service = service
         self._dependency_service = dependency_service
+        self._recurring_service = recurring_service
         self._task = task
         self.setWindowTitle("编辑任务" if task else "新建任务")
         self.setModal(True)
         self.setMinimumWidth(spx(500))
         self._build_ui()
+        self._build_recurrence_banner(task)
         self._load_goal_options(task)
         self._load_predecessor_options(task)
         if task is not None:
@@ -79,12 +85,26 @@ class TaskDialog(QDialog):
             )
 
     def _build_ui(self) -> None:
-        layout = QVBoxLayout(self)
+        # 内容较高（尤其高缩放下），放入滚动区：窗口被屏幕高度限制时
+        # 内容滚动而非压缩，避免固定高度的多行控件与相邻字段重叠。
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        content = QWidget()
+        layout = QVBoxLayout(content)
         layout.setContentsMargins(24, 20, 24, 20)
         layout.setSpacing(14)
+        # 周期实例来源横幅插入到内容区顶部
+        self._content_layout = layout
 
         form = QFormLayout()
-        form.setSpacing(12)
+        # 行间距随全局缩放放大，避免高缩放下控件变大而行距不变，
+        # 导致多行“描述”框与其后的“重要程度”下拉框贴合、看似嵌套。
+        form.setHorizontalSpacing(spx(12))
+        form.setVerticalSpacing(spx(18))
         self._title_edit = QLineEdit()
         self._title_edit.setMaxLength(200)
         self._title_edit.setPlaceholderText("输入任务标题（必填）")
@@ -213,18 +233,85 @@ class TaskDialog(QDialog):
         history_form.addRow("延期历史", self._history_text)
         self._history_group.setVisible(self._task is not None)
         layout.addWidget(self._history_group)
+        layout.addStretch(1)
 
-        buttons = QHBoxLayout()
-        buttons.addStretch(1)
+        scroll.setWidget(content)
+        outer.addWidget(scroll, 1)
+
+        # 主操作按钮固定在滚动区外，任何缩放 / 窗口高度下始终可见
+        footer = QHBoxLayout()
+        footer.setContentsMargins(24, 12, 24, 16)
+        footer.addStretch(1)
         cancel_btn = QPushButton("取消")
         cancel_btn.clicked.connect(self.reject)
         save_btn = QPushButton("保存")
         save_btn.setProperty("buttonStyle", "primary")
         save_btn.setDefault(True)
         save_btn.clicked.connect(self._on_save)
-        buttons.addWidget(cancel_btn)
-        buttons.addWidget(save_btn)
-        layout.addLayout(buttons)
+        footer.addWidget(cancel_btn)
+        footer.addWidget(save_btn)
+        outer.addLayout(footer)
+
+        self._cap_height_to_screen()
+
+    def _cap_height_to_screen(self) -> None:
+        """把对话框高度限制在屏幕可用高度内，超出部分交给滚动区。"""
+        screen = QApplication.primaryScreen()
+        if screen is not None:
+            self.setMaximumHeight(screen.availableGeometry().height())
+
+    def _build_recurrence_banner(self, task: Task | None) -> None:
+        """编辑周期实例时在顶部提示来源与“仅本次 / 编辑规则”语义。"""
+        self._rule_banner = None
+        if (
+            task is None
+            or not task.is_recurrence_instance
+            or self._recurring_service is None
+        ):
+            return
+        rule = self._recurring_service.get_rule(task.recurrence_rule_id)
+        if rule is None:
+            return
+        from app.models.recurrence import recurrence_summary
+
+        banner = QFrame()
+        banner.setObjectName("recurrenceBanner")
+        box = QVBoxLayout(banner)
+        box.setContentsMargins(10, 8, 10, 8)
+        box.setSpacing(2)
+        source = QLabel(
+            f"↻ 此任务来自周期规则：{recurrence_summary(rule)}"
+        )
+        source.setObjectName("recurrenceTag")
+        hint = QLabel(
+            "编辑此任务 = 仅修改本次实例；"
+            "编辑周期规则 = 修改未来规则与符合条件的未来实例。"
+        )
+        hint.setObjectName("faintLabel")
+        hint.setWordWrap(True)
+        row = QHBoxLayout()
+        row.addWidget(source)
+        row.addStretch(1)
+        edit_rule_btn = QPushButton("编辑周期规则")
+        edit_rule_btn.clicked.connect(
+            lambda: self._on_edit_rule(rule.id)
+        )
+        row.addWidget(edit_rule_btn)
+        box.addLayout(row)
+        box.addWidget(hint)
+        self._rule_banner = banner
+        self._content_layout.insertWidget(0, banner)
+
+    def _on_edit_rule(self, rule_id: int) -> None:
+        from app.ui.dialogs.recurrence_rule_dialog import RecurrenceRuleDialog
+
+        rule = self._recurring_service.get_rule(rule_id)
+        if rule is None:
+            return
+        dialog = RecurrenceRuleDialog(
+            self._recurring_service, self._service, rule=rule, parent=self
+        )
+        dialog.exec()
 
     def _on_planned_date_toggled(self, checked: bool) -> None:
         """计划时间只有在计划日期存在时可编辑；清空日期时自动清空时间。"""

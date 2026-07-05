@@ -41,16 +41,19 @@ class CalendarPlanningPage(QWidget):
         parent: QWidget | None = None,
         dependency_service: TaskDependencyService | None = None,
         scale_manager: UiScaleManager | None = None,
+        recurring_service=None,
     ):
         super().__init__(parent)
         self._service = service
         self._dependency_service = dependency_service
         self._scale_manager = scale_manager
+        self._recurring_service = recurring_service
         today = service.current_time().date()
         self._selected_date: date = today
         self._visible_month: tuple[int, int] = (today.year, today.month)
         self._day_plans: dict[date, DayPlan] = {}
         self._task_goals: dict[int, list[Goal]] = {}
+        self._recurrence_labels: dict[int, str] = {}
         self._dependency_summaries: dict[int, TaskDependencySummary] = {}
         self._build_ui()
         self.refresh()
@@ -92,6 +95,11 @@ class CalendarPlanningPage(QWidget):
         header.addWidget(self._today_btn)
 
         header.addStretch(1)
+        if self._recurring_service is not None:
+            recurring_btn = QPushButton("新建周期任务")
+            recurring_btn.clicked.connect(self._on_create_recurring)
+            header.addWidget(recurring_btn)
+            header.addSpacing(6)
         if self._scale_manager is not None:
             header.addWidget(UiScaleControl(self._scale_manager))
         layout.addLayout(header)
@@ -158,14 +166,25 @@ class CalendarPlanningPage(QWidget):
         now = self._service.current_time()
         year, month = self._visible_month
         weeks = month_grid(year, month)
+        if self._recurring_service is not None:
+            # 为当前月视图覆盖的日期范围幂等补充周期实例；
+            # 服务内部只生成今天及以后，浏览过去月份不补历史欠账
+            self._recurring_service.ensure_instances_for_range(
+                weeks[0][0], weeks[-1][-1], now
+            )
         self._day_plans = self._service.get_calendar_days(
             weeks[0][0], weeks[-1][-1], now
         )
-        task_ids = {
-            task.id
+        all_tasks = [
+            task
             for plan in self._day_plans.values()
             for task in plan.all_tasks
-        }
+        ]
+        task_ids = {task.id for task in all_tasks}
+        self._recurrence_labels = (
+            self._recurring_service.type_labels_for_tasks(all_tasks)
+            if self._recurring_service is not None else {}
+        )
         self._task_goals = self._service.get_linked_goals_for_tasks(task_ids)
         self._dependency_summaries = (
             self._dependency_service.get_summaries_for_tasks(task_ids)
@@ -270,6 +289,7 @@ class CalendarPlanningPage(QWidget):
                 now,
                 goals=self._task_goals.get(task.id, []),
                 dependency_summary=self._dependency_summaries.get(task.id),
+                recurrence_label=self._recurrence_labels.get(task.id),
             )
             item.clicked.connect(self._open_task_editor)
             self._sections_box.insertWidget(index, item)
@@ -300,6 +320,10 @@ class CalendarPlanningPage(QWidget):
         self._visible_month = (day.year, day.month)
         self.refresh()
 
+    def go_to_date(self, day: date) -> None:
+        """公开入口：跳到并选中指定日期（供跨页面导航使用）。"""
+        self._go_to_date(day)
+
     def _on_create_for_selected(self) -> None:
         dialog = TaskDialog(
             self._service,
@@ -310,6 +334,18 @@ class CalendarPlanningPage(QWidget):
         if dialog.exec() == TaskDialog.DialogCode.Accepted:
             self.refresh()
         # 取消时不创建任务，也不改动日历状态
+
+    def _on_create_recurring(self) -> None:
+        from app.ui.dialogs.recurrence_rule_dialog import RecurrenceRuleDialog
+
+        dialog = RecurrenceRuleDialog(
+            self._recurring_service,
+            self._service,
+            parent=self,
+            default_start_date=self._selected_date,
+        )
+        if dialog.exec() == RecurrenceRuleDialog.DialogCode.Accepted:
+            self.refresh()
 
     def _open_task_editor(self, task_id: int) -> None:
         task = self._service.get_task(task_id)
@@ -322,6 +358,7 @@ class CalendarPlanningPage(QWidget):
             task=task,
             parent=self,
             dependency_service=self._dependency_service,
+            recurring_service=self._recurring_service,
         )
         if dialog.exec() != TaskDialog.DialogCode.Accepted:
             return

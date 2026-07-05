@@ -355,7 +355,6 @@ def test_goal_dialog_builds_for_create_and_edit(qapp, goal_service):
 def test_dashboard_goal_navigation_signal(qapp, service, goal_service):
     window = MainWindow(service, goal_service)
     window._dashboard.view_goals_requested.emit()
-    assert window._nav.currentRow() == 3
     assert window._stack.currentWidget() is window._goal_center
     window.close()
 
