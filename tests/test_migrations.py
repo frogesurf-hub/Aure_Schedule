@@ -6,7 +6,7 @@ from app.database.migrations import MIGRATIONS, apply_migrations, get_current_ve
 
 
 def test_migrations_applied(db):
-    assert get_current_version(db) == 6
+    assert get_current_version(db) == 7
     table_names = {
         row["name"] for row in db.query_all(
             "SELECT name FROM sqlite_master WHERE type = 'table'"
@@ -61,7 +61,7 @@ def test_v01_schema_upgrades_without_losing_tasks(tmp_path):
         )
 
     apply_migrations(database)
-    assert get_current_version(database) == 6
+    assert get_current_version(database) == 7
     row = database.query_one("SELECT * FROM tasks WHERE title = '旧任务'")
     assert row is not None
     assert row["original_due_date"] is None
@@ -78,7 +78,7 @@ def test_v01_schema_upgrades_without_losing_tasks(tmp_path):
     apply_migrations(database)
     assert [row["version"] for row in database.query_all(
         "SELECT version FROM schema_migrations ORDER BY version"
-    ) ] == [1, 2, 3, 4, 5, 6]
+    ) ] == [1, 2, 3, 4, 5, 6, 7]
     assert database.query_one("SELECT COUNT(*) AS n FROM tasks")["n"] == 1
     database.close()
 
@@ -86,9 +86,9 @@ def test_v01_schema_upgrades_without_losing_tasks(tmp_path):
 def test_migrations_are_idempotent(db):
     apply_migrations(db)
     apply_migrations(db)
-    assert get_current_version(db) == 6
+    assert get_current_version(db) == 7
     rows = db.query_all("SELECT version FROM schema_migrations ORDER BY version")
-    assert [row["version"] for row in rows ] == [1, 2, 3, 4, 5, 6]
+    assert [row["version"] for row in rows ] == [1, 2, 3, 4, 5, 6, 7]
 
 
 def test_v2_indexes_and_foreign_keys_exist(db):
@@ -143,7 +143,7 @@ def test_migration_records_metadata(db):
     rows = db.query_all(
         "SELECT version, description, applied_at FROM schema_migrations ORDER BY version"
     )
-    assert [row["version"] for row in rows ] == [1, 2, 3, 4, 5, 6]
+    assert [row["version"] for row in rows ] == [1, 2, 3, 4, 5, 6, 7]
     assert all(row["description"] and row["applied_at"] for row in rows)
 
 def test_v02_schema_upgrades_to_v03_without_data_loss(tmp_path):
@@ -202,7 +202,7 @@ def test_v02_schema_upgrades_to_v03_without_data_loss(tmp_path):
         )
 
     apply_migrations(database)
-    assert get_current_version(database) == 6
+    assert get_current_version(database) == 7
     assert database.query_one("SELECT title FROM tasks")["title"] == "v0.2 任务"
     assert database.query_one("SELECT COUNT(*) AS n FROM task_delay_history")["n"] == 1
     assert database.query_one("SELECT COUNT(*) AS n FROM task_overdue_events")["n"] == 1
@@ -212,7 +212,7 @@ def test_v02_schema_upgrades_to_v03_without_data_loss(tmp_path):
     apply_migrations(database)
     assert [row["version"] for row in database.query_all(
         "SELECT version FROM schema_migrations ORDER BY version"
-    )] == [1, 2, 3, 4, 5, 6]
+    )] == [1, 2, 3, 4, 5, 6, 7]
     database.close()
 
 def test_v03_schema_upgrades_to_v031_without_data_loss(tmp_path):
@@ -282,7 +282,7 @@ def test_v03_schema_upgrades_to_v031_without_data_loss(tmp_path):
         )
 
     apply_migrations(database)
-    assert get_current_version(database) == 6
+    assert get_current_version(database) == 7
     assert database.query_one("SELECT title FROM tasks WHERE id = ?", (task_id,))[
         "title"
     ] == "原任务"
@@ -302,7 +302,7 @@ def test_v03_schema_upgrades_to_v031_without_data_loss(tmp_path):
     apply_migrations(database)
     assert [row["version"] for row in database.query_all(
         "SELECT version FROM schema_migrations ORDER BY version"
-    )] == [1, 2, 3, 4, 5, 6]
+    )] == [1, 2, 3, 4, 5, 6, 7]
     assert database.query_one("SELECT COUNT(*) AS n FROM tasks")["n"] == 1
     assert database.query_one("SELECT COUNT(*) AS n FROM goals")["n"] == 1
     database.close()
@@ -394,7 +394,7 @@ def test_v042_schema_upgrades_to_v05_with_planned_fields(tmp_path):
         )
 
     apply_migrations(database)
-    assert get_current_version(database) == 6
+    assert get_current_version(database) == 7
 
     # 计划字段已补齐，旧任务默认 NULL，不复制截止日期
     columns = {
@@ -435,8 +435,124 @@ def test_v042_schema_upgrades_to_v05_with_planned_fields(tmp_path):
     apply_migrations(database)
     assert [row["version"] for row in database.query_all(
         "SELECT version FROM schema_migrations ORDER BY version"
-    )] == [1, 2, 3, 4, 5, 6]
+    )] == [1, 2, 3, 4, 5, 6, 7]
     assert database.query_one("SELECT COUNT(*) AS n FROM tasks")["n"] == 2
+    database.close()
+
+
+def test_v05_schema_upgrades_to_v06_with_recurrence(tmp_path):
+    """v6 schema（v0.5 数据）原地升级到 v7：周期表与任务字段补齐。"""
+    database = Database(tmp_path / "upgrade_v05.db")
+    database.connect()
+    with database.transaction() as conn:
+        conn.execute(
+            """
+            CREATE TABLE schema_migrations (
+                version INTEGER PRIMARY KEY,
+                description TEXT NOT NULL,
+                applied_at TEXT NOT NULL
+            )
+            """
+        )
+        for migration in MIGRATIONS:
+            if migration.version > 6:
+                continue
+            for statement in migration.statements:
+                conn.execute(statement)
+            conn.execute(
+                "INSERT INTO schema_migrations VALUES (?, ?, ?)",
+                (migration.version, migration.description, "2026-01-01 00:00:00"),
+            )
+        task_id = conn.execute(
+            """
+            INSERT INTO tasks (
+                title, description, due_date, due_time, importance, status,
+                created_at, updated_at, completed_at,
+                original_due_date, original_due_time, delay_count,
+                planned_date, planned_time
+            ) VALUES ('v0.5 任务', '', '2026-07-05', '23:00', 4, 'pending',
+                      '2026-07-01 08:00:00', '2026-07-01 08:00:00', NULL,
+                      '2026-07-04', '09:00', 1, '2026-07-03', '19:00')
+            """
+        ).lastrowid
+        goal_id = conn.execute(
+            """
+            INSERT INTO goals (
+                title, description, goal_type, start_date, end_date, progress,
+                status, completion_note, created_at, updated_at,
+                completed_at, archived_at
+            ) VALUES ('v0.5 目标', '', 'month', '2026-07-01', '2026-07-31',
+                      30, 'active', '', '2026-07-01 08:00:00',
+                      '2026-07-01 08:00:00', NULL, NULL)
+            """
+        ).lastrowid
+        conn.execute(
+            "INSERT INTO task_goal_links VALUES (?, ?, '2026-07-01 08:00:00')",
+            (task_id, goal_id),
+        )
+        conn.execute(
+            """
+            INSERT INTO task_delay_history (
+                task_id, old_due_date, old_due_time, new_due_date,
+                new_due_time, delayed_at, delay_reason
+            ) VALUES (?, '2026-07-04', '09:00', '2026-07-05', '23:00',
+                      '2026-07-01 08:00:00', NULL)
+            """,
+            (task_id,),
+        )
+
+    apply_migrations(database)
+    assert get_current_version(database) == 7
+
+    # 新表创建成功
+    tables = {
+        row["name"] for row in database.query_all(
+            "SELECT name FROM sqlite_master WHERE type = 'table'"
+        )
+    }
+    assert {
+        "recurrence_rules", "recurrence_rule_goal_links",
+        "recurrence_exceptions",
+    } <= tables
+
+    # tasks 周期字段补齐；旧任务默认不是周期实例、计划字段保留
+    columns = {
+        row["name"] for row in database.query_all("PRAGMA table_info(tasks)")
+    }
+    assert {
+        "recurrence_rule_id", "recurrence_occurrence_date",
+        "is_recurrence_override",
+    } <= columns
+    row = database.query_one("SELECT * FROM tasks WHERE id = ?", (task_id,))
+    assert row["recurrence_rule_id"] is None
+    assert row["recurrence_occurrence_date"] is None
+    assert row["is_recurrence_override"] == 0
+    assert row["planned_date"] == "2026-07-03"
+    assert row["delay_count"] == 1
+
+    # 唯一索引与常规索引
+    indexes = {
+        item["name"] for item in database.query_all(
+            "SELECT name FROM sqlite_master WHERE type = 'index'"
+        )
+    }
+    assert "uq_tasks_recurrence_occurrence" in indexes
+    assert "idx_tasks_recurrence_rule" in indexes
+    assert "idx_recurrence_rules_status" in indexes
+    assert "idx_recurrence_rules_dates" in indexes
+
+    # 数据保留 + 幂等
+    assert database.query_one("SELECT COUNT(*) AS n FROM tasks")["n"] == 1
+    assert database.query_one(
+        "SELECT COUNT(*) AS n FROM task_goal_links"
+    )["n"] == 1
+    assert database.query_one(
+        "SELECT COUNT(*) AS n FROM task_delay_history"
+    )["n"] == 1
+    apply_migrations(database)
+    assert [row["version"] for row in database.query_all(
+        "SELECT version FROM schema_migrations ORDER BY version"
+    )] == [1, 2, 3, 4, 5, 6, 7]
     database.close()
 
 
@@ -510,7 +626,7 @@ def test_v031_schema_upgrades_to_v04_without_data_loss(tmp_path):
         )
 
     apply_migrations(database)
-    assert get_current_version(database) == 6
+    assert get_current_version(database) == 7
     assert database.query_one(
         "SELECT name FROM sqlite_master WHERE type='table'"
         " AND name='task_dependencies'"
@@ -537,6 +653,6 @@ def test_v031_schema_upgrades_to_v04_without_data_loss(tmp_path):
     apply_migrations(database)
     assert [row["version"] for row in database.query_all(
         "SELECT version FROM schema_migrations ORDER BY version"
-    )] == [1, 2, 3, 4, 5, 6]
+    )] == [1, 2, 3, 4, 5, 6, 7]
     assert database.query_one("SELECT COUNT(*) AS n FROM tasks")["n"] == 1
     database.close()

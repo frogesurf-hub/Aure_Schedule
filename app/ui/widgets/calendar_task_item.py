@@ -72,6 +72,7 @@ class CalendarTaskItem(QFrame):
         now: datetime,
         goals: list[Goal] | None = None,
         dependency_summary: TaskDependencySummary | None = None,
+        recurrence_label: str | None = None,
         parent=None,
     ):
         super().__init__(parent)
@@ -122,6 +123,12 @@ class CalendarTaskItem(QFrame):
             else "itemMeta"
         )
         meta.addWidget(stars)
+
+        # 周期实例的轻量来源标记，不盖过状态与截止信息
+        if recurrence_label is not None:
+            recurrence = QLabel(f"↻ {recurrence_label}")
+            recurrence.setObjectName("recurrenceTag")
+            meta.addWidget(recurrence)
 
         if kind == "planned" and task.due_date != day:
             due_text = f"截止 {task.due_date:%m-%d}"

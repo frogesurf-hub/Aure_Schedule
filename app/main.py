@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 import sys
+from datetime import timedelta
 
 from PySide6.QtWidgets import QApplication, QMessageBox
 
@@ -22,7 +23,14 @@ from app.database.repositories.task_repository import TaskRepository
 from app.database.repositories.task_goal_link_repository import (
     TaskGoalLinkRepository,
 )
+from app.database.repositories.recurrence_repository import (
+    RecurrenceRuleRepository,
+)
 from app.services.goal_service import GoalService
+from app.services.recurring_task_service import (
+    GENERATION_HORIZON_DAYS,
+    RecurringTaskService,
+)
 from app.services.task_dependency_service import TaskDependencyService
 from app.services.task_service import TaskService
 from app.ui.main_window import MainWindow
@@ -64,9 +72,18 @@ def main() -> int:
         dependency_service = TaskDependencyService(
             dependency_repository, task_repository
         )
+        recurring_service = RecurringTaskService(
+            RecurrenceRuleRepository(db), task_repository
+        )
         service.reconcile_overdue_events()
+        # 启动时为 active 周期规则幂等补充今天起 30 天的实例
+        today = service.current_time().date()
+        recurring_service.ensure_instances_for_range(
+            today, today + timedelta(days=GENERATION_HORIZON_DAYS)
+        )
         window = MainWindow(
-            service, goal_service, dependency_service, scale_manager
+            service, goal_service, dependency_service, scale_manager,
+            recurring_service=recurring_service,
         )
     except Exception:
         logging.getLogger(LOGGER_NAME).exception("初始化失败")

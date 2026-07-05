@@ -184,6 +184,101 @@ CREATE INDEX IF NOT EXISTS idx_tasks_planned_date_time
 ON tasks(planned_date, planned_time)
 """
 
+# v0.6：周期任务。规则（模板）与任务实例分离；实例仍是普通任务。
+_CREATE_RECURRENCE_RULES_TABLE = """
+CREATE TABLE IF NOT EXISTS recurrence_rules (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    title            TEXT NOT NULL,
+    description      TEXT NOT NULL DEFAULT '',
+    importance       INTEGER NOT NULL DEFAULT 3
+                     CHECK (importance BETWEEN 1 AND 5),
+    recurrence_type  TEXT NOT NULL
+                     CHECK (recurrence_type IN ('daily', 'weekly', 'monthly')),
+    start_date       TEXT NOT NULL,
+    end_date         TEXT,
+    weekly_days_json TEXT,
+    monthly_day      INTEGER
+                     CHECK (monthly_day IS NULL
+                            OR monthly_day BETWEEN 1 AND 31),
+    planned_time     TEXT,
+    due_offset_days  INTEGER NOT NULL DEFAULT 0
+                     CHECK (due_offset_days >= 0),
+    due_time         TEXT,
+    status           TEXT NOT NULL DEFAULT 'active'
+                     CHECK (status IN ('active', 'paused', 'archived')),
+    created_at       TEXT NOT NULL,
+    updated_at       TEXT NOT NULL,
+    paused_at        TEXT,
+    archived_at      TEXT,
+    CHECK (end_date IS NULL OR start_date <= end_date)
+)
+"""
+
+_CREATE_RECURRENCE_RULES_STATUS_INDEX = """
+CREATE INDEX IF NOT EXISTS idx_recurrence_rules_status
+ON recurrence_rules(status)
+"""
+
+_CREATE_RECURRENCE_RULES_DATES_INDEX = """
+CREATE INDEX IF NOT EXISTS idx_recurrence_rules_dates
+ON recurrence_rules(start_date, end_date)
+"""
+
+_CREATE_RECURRENCE_RULE_GOAL_LINKS_TABLE = """
+CREATE TABLE IF NOT EXISTS recurrence_rule_goal_links (
+    rule_id    INTEGER NOT NULL,
+    goal_id    INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (rule_id, goal_id),
+    FOREIGN KEY (rule_id) REFERENCES recurrence_rules(id) ON DELETE CASCADE,
+    FOREIGN KEY (goal_id) REFERENCES goals(id) ON DELETE CASCADE
+)
+"""
+
+_CREATE_RECURRENCE_RULE_GOAL_LINKS_GOAL_INDEX = """
+CREATE INDEX IF NOT EXISTS idx_recurrence_rule_goal_links_goal
+ON recurrence_rule_goal_links(goal_id)
+"""
+
+# “跳过本次”：删除实例前登记例外，生成器绝不重生成该日期
+_CREATE_RECURRENCE_EXCEPTIONS_TABLE = """
+CREATE TABLE IF NOT EXISTS recurrence_exceptions (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    rule_id         INTEGER NOT NULL,
+    occurrence_date TEXT NOT NULL,
+    exception_type  TEXT NOT NULL DEFAULT 'skip'
+                    CHECK (exception_type IN ('skip')),
+    created_at      TEXT NOT NULL,
+    note            TEXT,
+    UNIQUE (rule_id, occurrence_date),
+    FOREIGN KEY (rule_id) REFERENCES recurrence_rules(id) ON DELETE CASCADE
+)
+"""
+
+_ADD_TASK_RECURRENCE_RULE_ID = (
+    "ALTER TABLE tasks ADD COLUMN recurrence_rule_id INTEGER"
+)
+_ADD_TASK_RECURRENCE_OCCURRENCE = (
+    "ALTER TABLE tasks ADD COLUMN recurrence_occurrence_date TEXT"
+)
+_ADD_TASK_RECURRENCE_OVERRIDE = (
+    "ALTER TABLE tasks ADD COLUMN is_recurrence_override"
+    " INTEGER NOT NULL DEFAULT 0"
+)
+
+# 部分唯一索引：同一规则同一天最多一个实例（普通任务不受影响）
+_CREATE_TASKS_RECURRENCE_UNIQUE_INDEX = """
+CREATE UNIQUE INDEX IF NOT EXISTS uq_tasks_recurrence_occurrence
+ON tasks(recurrence_rule_id, recurrence_occurrence_date)
+WHERE recurrence_rule_id IS NOT NULL
+"""
+
+_CREATE_TASKS_RECURRENCE_RULE_INDEX = """
+CREATE INDEX IF NOT EXISTS idx_tasks_recurrence_rule
+ON tasks(recurrence_rule_id)
+WHERE recurrence_rule_id IS NOT NULL
+"""
+
 
 @dataclass(frozen=True)
 class Migration:
@@ -248,6 +343,23 @@ MIGRATIONS: tuple[Migration, ...] = (
             _ADD_PLANNED_TIME,
             _CREATE_TASKS_PLANNED_DATE_INDEX,
             _CREATE_TASKS_PLANNED_DATE_TIME_INDEX,
+        ),
+    ),
+    Migration(
+        version=7,
+        description="创建周期任务规则、目标关联、例外表与任务周期字段",
+        statements=(
+            _CREATE_RECURRENCE_RULES_TABLE,
+            _CREATE_RECURRENCE_RULES_STATUS_INDEX,
+            _CREATE_RECURRENCE_RULES_DATES_INDEX,
+            _CREATE_RECURRENCE_RULE_GOAL_LINKS_TABLE,
+            _CREATE_RECURRENCE_RULE_GOAL_LINKS_GOAL_INDEX,
+            _CREATE_RECURRENCE_EXCEPTIONS_TABLE,
+            _ADD_TASK_RECURRENCE_RULE_ID,
+            _ADD_TASK_RECURRENCE_OCCURRENCE,
+            _ADD_TASK_RECURRENCE_OVERRIDE,
+            _CREATE_TASKS_RECURRENCE_UNIQUE_INDEX,
+            _CREATE_TASKS_RECURRENCE_RULE_INDEX,
         ),
     ),
 )

@@ -6,12 +6,16 @@ import pytest
 from app.database.connection import Database
 from app.database.migrations import apply_migrations
 from app.database.repositories.goal_repository import GoalRepository
+from app.database.repositories.recurrence_repository import (
+    RecurrenceRuleRepository,
+)
 from app.database.repositories.task_dependency_repository import (
     TaskDependencyRepository,
 )
 from app.database.repositories.task_repository import TaskRepository
 from app.database.repositories.task_goal_link_repository import TaskGoalLinkRepository
 from app.services.goal_service import GoalService
+from app.services.recurring_task_service import RecurringTaskService
 from app.services.task_dependency_service import TaskDependencyService
 from app.services.task_service import TaskService
 
@@ -48,6 +52,16 @@ def service(repository, link_repository):
 @pytest.fixture
 def dependency_service(dependency_repository, repository):
     return TaskDependencyService(dependency_repository, repository)
+
+
+@pytest.fixture
+def rule_repository(db):
+    return RecurrenceRuleRepository(db)
+
+
+@pytest.fixture
+def recurring_service(rule_repository, repository):
+    return RecurringTaskService(rule_repository, repository)
 
 
 @pytest.fixture

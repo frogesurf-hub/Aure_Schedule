@@ -47,8 +47,9 @@ INSERT INTO tasks (
     title, description, due_date, due_time, importance,
     status, created_at, updated_at, completed_at,
     original_due_date, original_due_time, delay_count,
-    planned_date, planned_time
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    planned_date, planned_time,
+    recurrence_rule_id, recurrence_occurrence_date, is_recurrence_override
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 """
 
 _UPDATE_SQL = """
@@ -56,7 +57,9 @@ UPDATE tasks SET
     title = ?, description = ?, due_date = ?, due_time = ?, importance = ?,
     status = ?, created_at = ?, updated_at = ?, completed_at = ?,
     original_due_date = ?, original_due_time = ?, delay_count = ?,
-    planned_date = ?, planned_time = ?
+    planned_date = ?, planned_time = ?,
+    recurrence_rule_id = ?, recurrence_occurrence_date = ?,
+    is_recurrence_override = ?
 WHERE id = ?
 """
 
@@ -109,6 +112,12 @@ def _task_params(task: Task) -> tuple:
         task.delay_count,
         task.planned_date.isoformat() if task.planned_date else None,
         _time_to_str(task.planned_time),
+        task.recurrence_rule_id,
+        (
+            task.recurrence_occurrence_date.isoformat()
+            if task.recurrence_occurrence_date else None
+        ),
+        1 if task.is_recurrence_override else 0,
     )
 
 
@@ -135,6 +144,15 @@ def _row_to_task(row) -> Task:
             if row["planned_date"] else None
         ),
         planned_time=_str_to_time(row["planned_time"]),
+        recurrence_rule_id=(
+            int(row["recurrence_rule_id"])
+            if row["recurrence_rule_id"] is not None else None
+        ),
+        recurrence_occurrence_date=(
+            date.fromisoformat(row["recurrence_occurrence_date"])
+            if row["recurrence_occurrence_date"] else None
+        ),
+        is_recurrence_override=bool(row["is_recurrence_override"]),
     )
 
 
@@ -376,6 +394,52 @@ class TaskRepository:
         )
         rows = self._db.query_all(sql, (start.isoformat(), end.isoformat()))
         return [_row_to_task(row) for row in rows]
+
+    # ---------- v0.6 周期实例查询 ----------
+
+    def list_by_rule(self, rule_id: int) -> list[Task]:
+        """某条周期规则的全部已生成实例，按发生日期升序。"""
+        rows = self._db.query_all(
+            "SELECT * FROM tasks WHERE recurrence_rule_id = ?"
+            " ORDER BY recurrence_occurrence_date ASC, id ASC",
+            (rule_id,),
+        )
+        return [_row_to_task(row) for row in rows]
+
+    def existing_occurrence_dates(self, rule_id: int) -> set[date]:
+        rows = self._db.query_all(
+            "SELECT recurrence_occurrence_date AS d FROM tasks"
+            " WHERE recurrence_rule_id = ?",
+            (rule_id,),
+        )
+        return {date.fromisoformat(row["d"]) for row in rows}
+
+    def list_rebuildable_instances(
+        self, rule_id: int, today: date
+    ) -> list[Task]:
+        """规则编辑时可安全重建的实例：未完成、今天及以后、
+        未单独编辑（override=0）且没有延期历史。"""
+        rows = self._db.query_all(
+            "SELECT * FROM tasks WHERE recurrence_rule_id = ?"
+            " AND status = 'pending' AND recurrence_occurrence_date >= ?"
+            " AND is_recurrence_override = 0 AND delay_count = 0",
+            (rule_id, today.isoformat()),
+        )
+        return [_row_to_task(row) for row in rows]
+
+    def instance_counts(self, rule_ids) -> dict[int, int]:
+        ids = tuple(int(rule_id) for rule_id in rule_ids)
+        if not ids:
+            return {}
+        placeholders = ", ".join("?" for _ in ids)
+        rows = self._db.query_all(
+            f"SELECT recurrence_rule_id AS rule_id, COUNT(*) AS n"
+            f" FROM tasks WHERE recurrence_rule_id IN ({placeholders})"
+            f" GROUP BY recurrence_rule_id",
+            ids,
+        )
+        counts = {int(row["rule_id"]): int(row["n"]) for row in rows}
+        return {rule_id: counts.get(rule_id, 0) for rule_id in ids}
 
     def list_delay_history(self, task_id: int) -> list[TaskDelayHistory]:
         rows = self._db.query_all(

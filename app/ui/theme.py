@@ -202,6 +202,19 @@ QFrame#upcomingRow[importanceLevel="2"] {
 
 /* 5 星任务的星标与“极高”文字：深古金强调（仅首页任务行使用） */
 #importanceTop { color: #8A6428; font-weight: 600; }
+/* 周期任务来源标记：低饱和墨绿小字，弱于状态与截止信息 */
+#recurrenceTag { color: @green; font-size: 11px; }
+/* 文字链接按钮：低调、无边框，仅古金文字 */
+QPushButton#linkButton {
+    background: transparent; border: none; padding: 1px 2px;
+    color: @gold; text-decoration: underline; min-width: 0;
+}
+QPushButton#linkButton:hover { color: #8A6428; }
+QFrame#recurrenceBanner {
+    background-color: rgba(82, 97, 73, 0.10);
+    border: 1px solid rgba(82, 97, 73, 0.40);
+    border-radius: 6px;
+}
 #goalTypeLabel { color: @green; font-size: 12px; font-weight: 600; }
 #waitingBadge {
     color: @greenDeep; background-color: rgba(82, 97, 73, 0.12);

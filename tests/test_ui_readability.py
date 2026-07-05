@@ -123,6 +123,69 @@ def test_dialog_uses_current_global_scale(qapp, service, scale_manager):
     assert smaller._desc_edit.maximumHeight() == round(88 * 0.8)
 
 
+def test_task_dialog_description_and_importance_are_distinct_rows(qapp, service):
+    """描述与重要程度必须是不同控件、不同表单行（不是嵌套关系）。"""
+    from PySide6.QtWidgets import QComboBox, QFormLayout, QTextEdit
+
+    dialog = TaskDialog(service)
+    assert isinstance(dialog._desc_edit, QTextEdit)
+    assert isinstance(dialog._importance_combo, QComboBox)
+    assert dialog._desc_edit is not dialog._importance_combo
+
+    form = None
+    desc_row = -1
+    for candidate in dialog.findChildren(QFormLayout):
+        row, _role = candidate.getWidgetPosition(dialog._desc_edit)
+        if row != -1:
+            form, desc_row = candidate, row
+            break
+    assert form is not None, "未找到承载描述字段的表单布局"
+    imp_row, _role = form.getWidgetPosition(dialog._importance_combo)
+    assert imp_row != -1
+    # 平级但独立：重要程度是描述之后的独立一行
+    assert imp_row == desc_row + 1
+
+
+def test_task_dialog_description_importance_gap_scales(qapp, service, scale_manager):
+    """描述框底部与重要程度框之间存在正向且随缩放放大的间距。"""
+    def measure(percent: int) -> int:
+        scale_manager.set_percent(percent)
+        dialog = TaskDialog(service)
+        dialog.show()
+        qapp.processEvents()
+        desc = dialog._desc_edit
+        combo = dialog._importance_combo
+        desc_bottom = desc.mapTo(dialog, desc.rect().bottomLeft()).y()
+        combo_top = combo.mapTo(dialog, combo.rect().topLeft()).y()
+        gap = combo_top - desc_bottom
+        dialog.close()
+        return gap
+
+    small = measure(80)
+    large = measure(160)
+    assert small > 0, "描述与重要程度之间必须有可见间距"
+    # 修复前该间距是固定 13px（不随缩放变化）；修复后应随缩放放大
+    assert large > small
+
+
+def test_task_dialog_no_overlap_when_window_is_short(qapp, service, scale_manager):
+    """窗口被压到很矮时，描述框与重要程度框仍不重叠（滚动而非压缩）。"""
+    scale_manager.set_percent(160)
+    dialog = TaskDialog(service)
+    dialog.resize(dialog.width() or 520, 360)  # 强制远小于内容高度
+    dialog.show()
+    qapp.processEvents()
+    desc = dialog._desc_edit
+    combo = dialog._importance_combo
+    gap = (
+        combo.mapTo(dialog, combo.rect().topLeft()).y()
+        - desc.mapTo(dialog, desc.rect().bottomLeft()).y()
+    )
+    dialog.close()
+    # 修复前压缩会使间距变为负值（控件重叠）；滚动区确保恒为正
+    assert gap > 0
+
+
 def test_table_row_height_follows_scale(qapp, service, scale_manager):
     scale_manager.set_percent(100)
     page = TaskOverviewPage(service, scale_manager=scale_manager)

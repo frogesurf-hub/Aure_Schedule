@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -25,8 +25,10 @@ from app.database.connection import DatabaseError
 from app.models.goal import GOAL_STATUS_LABELS, GOAL_TYPE_LABELS, Goal
 from app.models.task import (
     DEFAULT_SORT_DESCENDING,
+    TASK_SOURCE_LABELS,
     Task,
     TaskSortKey,
+    TaskSource,
     TaskViewStatus,
     importance_label,
     importance_stars,
@@ -106,19 +108,26 @@ def _goal_tooltip(goals: list[Goal]) -> str:
 
 
 class TaskOverviewPage(QWidget):
+    # 请求切换到“周期任务”页面（可带 rule_id 定位到具体规则；-1 表示不定位）
+    manage_recurring_requested = Signal()
+    view_rule_requested = Signal(int)
+
     def __init__(
         self,
         service: TaskService,
         parent: QWidget | None = None,
         dependency_service: TaskDependencyService | None = None,
         scale_manager: UiScaleManager | None = None,
+        recurring_service=None,
     ):
         super().__init__(parent)
         self._service = service
         self._dependency_service = dependency_service
         self._scale_manager = scale_manager
+        self._recurring_service = recurring_service
         self._row_tasks: list[Task] = []
         self._task_goals: dict[int, list[Goal]] = {}
+        self._recurrence_labels: dict[int, str] = {}
         self._dependency_summaries: dict[int, TaskDependencySummary] = {}
         self._display_now = service.current_time()
         self._descending = DEFAULT_SORT_DESCENDING[TaskSortKey.DUE_DATE]
@@ -139,6 +148,13 @@ class TaskOverviewPage(QWidget):
         new_btn.setProperty("buttonStyle", "primary")
         new_btn.clicked.connect(self._on_create)
         header.addWidget(new_btn)
+        if self._recurring_service is not None:
+            recurring_btn = QPushButton("新建周期任务")
+            recurring_btn.clicked.connect(self._on_create_recurring)
+            header.addWidget(recurring_btn)
+            manage_btn = QPushButton("周期任务管理")
+            manage_btn.clicked.connect(self.manage_recurring_requested.emit)
+            header.addWidget(manage_btn)
         if self._scale_manager is not None:
             header.addSpacing(10)
             header.addWidget(UiScaleControl(self._scale_manager))
@@ -150,6 +166,24 @@ class TaskOverviewPage(QWidget):
         # 筛选与操作分两行，避免高缩放比例下控件被挤压到不可读
         toolbar = QHBoxLayout()
         toolbar.setSpacing(7)
+        # 来源筛选：默认“常规任务”，避免任务总览被未来周期实例刷屏
+        if self._recurring_service is not None:
+            toolbar.addWidget(QLabel("来源"))
+            self._source_combo = QComboBox()
+            for source in (
+                TaskSource.REGULAR, TaskSource.RECURRING_PENDING,
+                TaskSource.RECURRING_ALL, TaskSource.ALL,
+            ):
+                self._source_combo.addItem(
+                    TASK_SOURCE_LABELS[source], source.value
+                )
+            self._source_combo.currentIndexChanged.connect(
+                lambda _i: self.refresh()
+            )
+            toolbar.addWidget(self._source_combo)
+            toolbar.addSpacing(5)
+        else:
+            self._source_combo = None
         toolbar.addWidget(QLabel("状态"))
         self._status_combo = QComboBox()
         self._status_combo.addItem("全部", TaskViewStatus.ALL.value)
@@ -181,6 +215,19 @@ class TaskOverviewPage(QWidget):
         self._count_label.setObjectName("faintLabel")
         toolbar.addWidget(self._count_label)
         toolbar.addStretch(1)
+        # 低调提示 + 前往周期任务入口
+        if self._recurring_service is not None:
+            hint = QLabel("周期任务请在")
+            hint.setObjectName("faintLabel")
+            toolbar.addWidget(hint)
+            goto_link = QPushButton("周期任务")
+            goto_link.setObjectName("linkButton")
+            goto_link.setCursor(Qt.CursorShape.PointingHandCursor)
+            goto_link.clicked.connect(self.manage_recurring_requested.emit)
+            toolbar.addWidget(goto_link)
+            hint2 = QLabel("页面管理")
+            hint2.setObjectName("faintLabel")
+            toolbar.addWidget(hint2)
         layout.addLayout(toolbar)
 
         actions = QHBoxLayout()
@@ -192,6 +239,9 @@ class TaskOverviewPage(QWidget):
         self._dependency_btn = QPushButton("依赖详情")
         self._dependency_btn.clicked.connect(self._on_show_dependencies)
         self._dependency_btn.setVisible(self._dependency_service is not None)
+        self._rule_btn = QPushButton("查看所属规则")
+        self._rule_btn.clicked.connect(self._on_view_rule)
+        self._rule_btn.setVisible(self._recurring_service is not None)
         self._complete_btn = QPushButton("标记完成")
         self._complete_btn.clicked.connect(self._on_complete)
         self._reopen_btn = QPushButton("标记未完成")
@@ -202,8 +252,9 @@ class TaskOverviewPage(QWidget):
         self._delete_btn.setProperty("buttonStyle", "danger")
         self._delete_btn.clicked.connect(self._on_delete)
         for button in (
-            self._edit_btn, self._dependency_btn, self._complete_btn,
-            self._reopen_btn, self._postpone_btn, self._delete_btn,
+            self._edit_btn, self._dependency_btn, self._rule_btn,
+            self._complete_btn, self._reopen_btn, self._postpone_btn,
+            self._delete_btn,
         ):
             button.setEnabled(False)
             actions.addWidget(button)
@@ -252,6 +303,11 @@ class TaskOverviewPage(QWidget):
     def _current_status(self) -> TaskViewStatus:
         return TaskViewStatus(self._status_combo.currentData())
 
+    def _current_source(self) -> TaskSource | None:
+        if self._source_combo is None:
+            return None
+        return TaskSource(self._source_combo.currentData())
+
     def _current_sort(self) -> TaskSortKey:
         return TaskSortKey(self._sort_combo.currentData())
 
@@ -276,6 +332,7 @@ class TaskOverviewPage(QWidget):
                 sort=self._current_sort(),
                 descending=self._descending,
                 now=now,
+                source=self._current_source(),
             )
         except (TaskServiceError, DatabaseError, ValueError) as exc:
             QMessageBox.warning(self, "加载失败", str(exc))
@@ -285,6 +342,10 @@ class TaskOverviewPage(QWidget):
         self._table.clearSelection()
         self._task_goals = self._service.get_linked_goals_for_tasks(
             task.id for task in tasks
+        )
+        self._recurrence_labels = (
+            self._recurring_service.type_labels_for_tasks(tasks)
+            if self._recurring_service is not None else {}
         )
         self._dependency_summaries = (
             self._dependency_service.get_summaries_for_tasks(
@@ -319,6 +380,14 @@ class TaskOverviewPage(QWidget):
             dependency_text = dependency_summary_text(
                 summary, task.is_completed
             )
+        plan_text = format_plan_text(
+            task.planned_date, task.planned_time, now.date()
+        )
+        # 周期实例的轻量来源提示附在计划列，不新增大列、不上色，
+        # 不盖过逾期 / 完成状态（状态列与行配色保持原样）
+        recurrence_label = self._recurrence_labels.get(task.id)
+        if recurrence_label is not None:
+            plan_text = f"{plan_text} · ↻{recurrence_label}"
         values = (
             status_text,
             task.title,
@@ -326,7 +395,7 @@ class TaskOverviewPage(QWidget):
             _summarize(task.description),
             task.due_date.isoformat(),
             task.due_time.strftime("%H:%M") if task.due_time else "—",
-            format_plan_text(task.planned_date, task.planned_time, now.date()),
+            plan_text,
             delay_text,
             dependency_text,
             f"{importance_stars(task.importance)} {importance_label(task.importance)}",
@@ -367,13 +436,19 @@ class TaskOverviewPage(QWidget):
         task = self._selected_task()
         if task is None:
             for button in (
-                self._edit_btn, self._dependency_btn, self._complete_btn,
-                self._reopen_btn, self._postpone_btn, self._delete_btn,
+                self._edit_btn, self._dependency_btn, self._rule_btn,
+                self._complete_btn, self._reopen_btn, self._postpone_btn,
+                self._delete_btn,
             ):
                 button.setEnabled(False)
             return
         self._edit_btn.setEnabled(True)
         self._dependency_btn.setEnabled(self._dependency_service is not None)
+        # 查看所属规则、跳过本次只对周期实例有意义
+        self._rule_btn.setEnabled(
+            self._recurring_service is not None
+            and task.is_recurrence_instance
+        )
         self._delete_btn.setEnabled(True)
         self._complete_btn.setEnabled(not task.is_completed)
         self._reopen_btn.setEnabled(task.is_completed)
@@ -397,6 +472,7 @@ class TaskOverviewPage(QWidget):
             task=task,
             parent=self,
             dependency_service=self._dependency_service,
+            recurring_service=self._recurring_service,
         )
         if dialog.exec() == TaskDialog.DialogCode.Accepted:
             self.refresh()
@@ -460,9 +536,39 @@ class TaskOverviewPage(QWidget):
         if dialog.exec() == PostponeDialog.DialogCode.Accepted:
             self.refresh()
 
+    def _confirm_skip_occurrence(self, task: Task) -> bool:
+        """周期实例的“跳过本次”确认；返回 True 表示确认跳过。"""
+        box = QMessageBox(self)
+        box.setWindowTitle("跳过本次")
+        box.setText(
+            "这是一条周期任务的单次实例。\n"
+            "删除将跳过本次，不影响周期规则和其他日期。"
+        )
+        box.setInformativeText("是否跳过本次？")
+        skip_btn = box.addButton(
+            "跳过本次", QMessageBox.ButtonRole.AcceptRole
+        )
+        cancel_btn = box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(cancel_btn)
+        box.exec()
+        return box.clickedButton() is skip_btn
+
     def _on_delete(self) -> None:
         task = self._selected_task()
         if task is None:
+            return
+        # 周期实例：删除 = 跳过本次（写例外后删除，规则与其他日期不受影响）
+        if (
+            task.is_recurrence_instance
+            and self._recurring_service is not None
+        ):
+            if not self._confirm_skip_occurrence(task):
+                return
+            try:
+                self._recurring_service.skip_occurrence(task)
+            except (TaskServiceError, DatabaseError) as exc:
+                QMessageBox.warning(self, "操作失败", str(exc))
+            self.refresh()
             return
         box = QMessageBox(self)
         box.setWindowTitle("删除任务")
@@ -479,3 +585,19 @@ class TaskOverviewPage(QWidget):
         except (TaskServiceError, DatabaseError) as exc:
             QMessageBox.warning(self, "删除失败", str(exc))
         self.refresh()
+
+    def _on_create_recurring(self) -> None:
+        from app.ui.dialogs.recurrence_rule_dialog import RecurrenceRuleDialog
+
+        dialog = RecurrenceRuleDialog(
+            self._recurring_service, self._service, parent=self
+        )
+        if dialog.exec() == RecurrenceRuleDialog.DialogCode.Accepted:
+            self.refresh()
+
+    def _on_view_rule(self) -> None:
+        """跳转到周期任务页面并定位到该实例所属的规则。"""
+        task = self._selected_task()
+        if task is None or not task.is_recurrence_instance:
+            return
+        self.view_rule_requested.emit(task.recurrence_rule_id)
