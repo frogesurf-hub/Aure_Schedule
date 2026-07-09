@@ -60,6 +60,33 @@ class PlanMovePreview:
     requires_late_confirm: bool   # 目标日期晚于截止日期，需确认
 
 
+@dataclass(frozen=True)
+class BulkDeletePreview:
+    """批量删除的确认统计（v1.0.1）。"""
+
+    total: int
+    regular_count: int            # 普通任务
+    recurring_count: int          # 周期实例（删除 = 跳过本次）
+    completed_count: int
+    pending_count: int
+    overdue_count: int
+    goal_linked_count: int
+    dependency_count: int
+    deletable_ids: tuple[int, ...]
+    missing_ids: tuple[int, ...]  # 不存在 / 已被删除的 ID
+
+
+@dataclass
+class BulkDeleteResult:
+    """批量删除执行结果。"""
+
+    requested: int
+    deleted: int = 0
+    failed: int = 0
+    errors: list[str] = field(default_factory=list)
+    missing_ids: tuple[int, ...] = ()
+
+
 @dataclass
 class DashboardSummary:
     today: date
@@ -686,6 +713,108 @@ class TaskService:
             "（周期实例 override）" if task.is_recurrence_instance else "",
         )
         return self._repo.get(task.id)
+
+    # ---------- v1.0.1 批量删除 ----------
+
+    @staticmethod
+    def _dedupe_task_ids(task_ids) -> list[int]:
+        ids: list[int] = []
+        for raw in task_ids:
+            try:
+                task_id = int(raw)
+            except (TypeError, ValueError):
+                raise TaskValidationError("任务 ID 无效。") from None
+            if task_id not in ids:
+                ids.append(task_id)
+        return ids
+
+    def preview_bulk_delete(
+        self,
+        task_ids,
+        dependency_service=None,
+        now: datetime | None = None,
+    ) -> BulkDeletePreview:
+        """批量删除前的确认统计；重复 ID 去重、不存在 ID 单独报告。"""
+        current = self._now(now)
+        ids = self._dedupe_task_ids(task_ids)
+        tasks: list[Task] = []
+        missing: list[int] = []
+        for task_id in ids:
+            task = self._repo.get(task_id)
+            if task is None:
+                missing.append(task_id)
+            else:
+                tasks.append(task)
+        existing_ids = [task.id for task in tasks]
+        goal_map = self.get_linked_goals_for_tasks(existing_ids)
+        dependency_map = (
+            dependency_service.get_summaries_for_tasks(existing_ids)
+            if dependency_service is not None else {}
+        )
+        completed = sum(1 for t in tasks if t.is_completed)
+        return BulkDeletePreview(
+            total=len(tasks),
+            regular_count=sum(
+                1 for t in tasks if not t.is_recurrence_instance
+            ),
+            recurring_count=sum(
+                1 for t in tasks if t.is_recurrence_instance
+            ),
+            completed_count=completed,
+            pending_count=len(tasks) - completed,
+            overdue_count=sum(1 for t in tasks if t.is_overdue(current)),
+            goal_linked_count=sum(
+                1 for t in tasks if goal_map.get(t.id)
+            ),
+            dependency_count=sum(
+                1 for t in tasks
+                if t.id in dependency_map
+                and dependency_map[t.id].has_dependencies
+            ),
+            deletable_ids=tuple(existing_ids),
+            missing_ids=tuple(missing),
+        )
+
+    def bulk_delete_tasks(
+        self, task_ids, recurring_service=None
+    ) -> BulkDeleteResult:
+        """批量删除：逐个复用既有删除语义，返回成功 / 失败统计。
+
+        - 普通任务走 delete_task（外键级联清理依赖、目标关联、
+          提醒与复盘记录，绝不删除目标本体或其他任务）；
+        - 周期实例走 skip_occurrence（写例外后删除，规则本体与
+          其他日期实例不受影响，之后不会重新生成）；
+        - 不存在的 ID 忽略并报告；单个失败不中断其余任务。
+        """
+        ids = self._dedupe_task_ids(task_ids)
+        result = BulkDeleteResult(requested=len(ids))
+        missing: list[int] = []
+        for task_id in ids:
+            task = self._repo.get(task_id)
+            if task is None:
+                missing.append(task_id)
+                continue
+            try:
+                if task.is_recurrence_instance:
+                    if recurring_service is None:
+                        raise TaskValidationError(
+                            "周期实例需要周期任务服务处理，未能删除。"
+                        )
+                    # 周期实例删除 = 跳过本次（不删规则、不影响其他日期）
+                    recurring_service.skip_occurrence(task)
+                else:
+                    self.delete_task(task_id)
+                result.deleted += 1
+            except Exception as exc:  # 单个失败不中断其余任务
+                result.failed += 1
+                result.errors.append(f"「{task.title}」：{exc}")
+                logger.warning("批量删除任务 #%s 失败：%s", task_id, exc)
+        result.missing_ids = tuple(missing)
+        logger.info(
+            "批量删除完成：请求 %s，成功 %s，失败 %s，不存在 %s",
+            result.requested, result.deleted, result.failed, len(missing),
+        )
+        return result
 
     def get_dashboard_summary(
         self, now: datetime | None = None

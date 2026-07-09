@@ -188,6 +188,8 @@ class MainWindow(QMainWindow):
             lambda: self._nav.setCurrentRow(NAV_RECURRING)
         )
         self._overview.view_rule_requested.connect(self._on_view_rule)
+        # 批量删除后刷新其他相关页面（v1.0.1；总览自身已刷新）
+        self._overview.tasks_changed.connect(self._on_overview_tasks_changed)
         # 日历拖动改期后刷新任务总览 / 首页（日历自身已刷新）
         self._calendar.tasks_changed.connect(self._on_calendar_tasks_changed)
         # 周总结 / 忏悔页（v0.9）：首页跳转与任务变化后的跨页刷新
@@ -325,6 +327,16 @@ class MainWindow(QMainWindow):
         """日历拖动改期后刷新任务总览与首页（日历自身已刷新）。"""
         self._overview.refresh()
         self._dashboard.refresh()
+
+    def _on_overview_tasks_changed(self) -> None:
+        """批量删除后刷新首页、日历、周期任务、周总结、忏悔页。"""
+        for page in (
+            self._dashboard, self._calendar, self._recurring_page,
+            self._weekly_page, self._repentance_page,
+        ):
+            refresh = getattr(page, "refresh", None)
+            if callable(refresh):
+                refresh()
 
     def _on_repentance_tasks_changed(self) -> None:
         """忏悔页延期 / 完成后刷新首页、提醒区、任务总览与日历。"""
