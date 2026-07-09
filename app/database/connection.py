@@ -53,6 +53,44 @@ class Database:
             self._conn = None
             logger.info("数据库连接已关闭: %s", self._path)
 
+    @property
+    def is_connected(self) -> bool:
+        return self._conn is not None
+
+    def backup_to(self, destination: Path | str) -> None:
+        """用 SQLite backup API 安全复制到目标文件（运行中也一致）。"""
+        destination = Path(destination)
+        try:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            if self._conn is not None:
+                target = sqlite3.connect(str(destination))
+                try:
+                    self._conn.backup(target)
+                finally:
+                    target.close()
+            else:
+                # 未连接：直接以只读方式打开源文件再备份
+                source = sqlite3.connect(str(self._path))
+                target = sqlite3.connect(str(destination))
+                try:
+                    source.backup(target)
+                finally:
+                    target.close()
+                    source.close()
+            logger.info("数据库已备份到: %s", destination)
+        except (OSError, sqlite3.Error) as exc:
+            logger.exception("数据库备份失败: %s", destination)
+            raise DatabaseError("数据库备份失败，请检查磁盘空间与权限。") from exc
+
+    def quick_check(self) -> bool:
+        """轻量完整性检查（PRAGMA quick_check）；异常视为不通过。"""
+        try:
+            row = self._require_conn().execute("PRAGMA quick_check").fetchone()
+            return bool(row) and str(row[0]).lower() == "ok"
+        except (sqlite3.Error, DatabaseError):
+            logger.exception("数据库完整性检查失败")
+            return False
+
     def _require_conn(self) -> sqlite3.Connection:
         if self._conn is None:
             raise DatabaseError("数据库尚未连接。")

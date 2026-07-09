@@ -21,6 +21,8 @@ exports/
 build/
 dist/
 *.spec
+# 打包配置属于源码，不忽略
+!packaging/Aure_Schedule.spec
 
 # Operating system files
 Thumbs.db

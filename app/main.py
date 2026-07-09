@@ -26,10 +26,12 @@ from app.database.repositories.task_goal_link_repository import (
 from app.database.repositories.recurrence_repository import (
     RecurrenceRuleRepository,
 )
+from app.database.migrations import get_current_version
 from app.database.repositories.reminder_repository import ReminderRepository
 from app.database.repositories.task_reflection_repository import (
     TaskReflectionRepository,
 )
+from app.services.backup_service import BackupService, RestoreService
 from app.database.repositories.weekly_review_repository import (
     WeeklyReviewRepository,
 )
@@ -102,6 +104,19 @@ def main() -> int:
         reflection_service = ReflectionService(
             service, task_repository, reflection_repository
         )
+        backup_service = BackupService(db, settings_store)
+        restore_service = RestoreService(db, settings_store, backup_service)
+        schema_version = get_current_version(db)
+        # 启动健康检查：目录已由 ensure_directories 创建；
+        # 数据库完整性问题只提示、不阻止使用（用户可先备份再处理）
+        if not db.quick_check():
+            logger.error("数据库完整性检查未通过")
+            QMessageBox.warning(
+                None,
+                "数据检查提示",
+                "数据库完整性检查未通过。建议立即在设置页创建备份，\n"
+                "并考虑从最近的正常备份恢复。",
+            )
         service.reconcile_overdue_events()
         # 启动时为 active 周期规则幂等补充今天起 30 天的实例
         today = service.current_time().date()
@@ -115,6 +130,9 @@ def main() -> int:
             settings_store=settings_store,
             weekly_review_service=weekly_review_service,
             reflection_service=reflection_service,
+            backup_service=backup_service,
+            restore_service=restore_service,
+            schema_version=schema_version,
         )
     except Exception:
         logging.getLogger(LOGGER_NAME).exception("初始化失败")
@@ -129,6 +147,14 @@ def main() -> int:
         return 1
 
     window.show()
+    # 自动备份：距上次超过 24 小时才触发；失败绝不阻止启动。
+    # 放在引导之前执行，不依赖任何用户交互。
+    backup_path = backup_service.auto_backup_if_due()
+    if backup_path is not None:
+        logger.info("启动自动备份完成: %s", backup_path)
+    # 首次启动引导（完成或跳过后不再自动弹出）
+    if not settings_store.get_onboarding_completed():
+        window.show_onboarding()
     # 窗口显示后执行一次启动提醒检查并开始运行期调度
     window.start_reminders()
     exit_code = app.exec()

@@ -22,6 +22,11 @@ UI_SCALE_STEP = 5
 _UI_SCALE_KEY = "ui_scale_percent"
 _REMINDER_ENABLED_KEY = "reminder_enabled"
 REMINDER_ENABLED_DEFAULT = True
+# v1.0：自动备份与首次启动引导
+_AUTO_BACKUP_ENABLED_KEY = "auto_backup_enabled"
+AUTO_BACKUP_ENABLED_DEFAULT = True
+_LAST_AUTO_BACKUP_KEY = "last_auto_backup_at"
+_ONBOARDING_COMPLETED_KEY = "onboarding_completed"
 
 
 def parse_ui_scale(value) -> int | None:
@@ -98,5 +103,42 @@ class SettingsStore:
         value = bool(enabled)
         data = self._load()
         data[_REMINDER_ENABLED_KEY] = value
+        self._save(data)
+        return value
+
+    # ---------- v1.0：自动备份 ----------
+
+    def get_auto_backup_enabled(self) -> bool:
+        value = self._load().get(
+            _AUTO_BACKUP_ENABLED_KEY, AUTO_BACKUP_ENABLED_DEFAULT
+        )
+        return value if isinstance(value, bool) else AUTO_BACKUP_ENABLED_DEFAULT
+
+    def set_auto_backup_enabled(self, enabled: bool) -> bool:
+        value = bool(enabled)
+        data = self._load()
+        data[_AUTO_BACKUP_ENABLED_KEY] = value
+        self._save(data)
+        return value
+
+    def get_last_auto_backup_at(self) -> str | None:
+        value = self._load().get(_LAST_AUTO_BACKUP_KEY)
+        return value if isinstance(value, str) and value else None
+
+    def set_last_auto_backup_at(self, timestamp: str) -> None:
+        data = self._load()
+        data[_LAST_AUTO_BACKUP_KEY] = str(timestamp)
+        self._save(data)
+
+    # ---------- v1.0：首次启动引导 ----------
+
+    def get_onboarding_completed(self) -> bool:
+        value = self._load().get(_ONBOARDING_COMPLETED_KEY, False)
+        return value if isinstance(value, bool) else False
+
+    def set_onboarding_completed(self, completed: bool) -> bool:
+        value = bool(completed)
+        data = self._load()
+        data[_ONBOARDING_COMPLETED_KEY] = value
         self._save(data)
         return value

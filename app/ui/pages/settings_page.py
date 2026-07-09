@@ -1,19 +1,29 @@
-"""设置页（v0.8）：提醒总开关、说明与测试提醒。"""
+"""设置页（v1.0 正式版）：外观、提醒、数据（备份 / 恢复）、应用。
+
+危险操作（恢复备份）必须强确认并自动创建回滚点；
+备份 / 恢复业务全部在 BackupService / RestoreService，本页只做编排。
+"""
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
+    QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QMessageBox,
     QPushButton,
+    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
 
+from app.config.paths import get_logs_dir, get_user_data_dir
 from app.config.settings import SettingsStore
-from app.ui.scaling import UiScaleManager
+from app.services.backup_service import BackupError
+from app.ui.dialogs.about_dialog import AboutDialog, open_directory
+from app.ui.scaling import UiScaleManager, spx
 from app.ui.widgets.decorations import PageTitleRule
 from app.ui.widgets.scale_control import UiScaleControl
 
@@ -26,22 +36,44 @@ _RULE_HINT = (
     "截止当天：09:00、12:00、16:00、20:00、23:00 提醒。\n"
     "已逾期任务：仅在应用启动时汇总提醒。"
 )
+_RESTORE_WARNING = (
+    "恢复备份会替换当前数据。\n"
+    "当前数据会先自动备份一份作为回滚点。\n\n"
+    "确定要继续吗？"
+)
+
+
+def _format_size(size_bytes: int) -> str:
+    if size_bytes >= 1024 * 1024:
+        return f"{size_bytes / (1024 * 1024):.1f} MB"
+    return f"{max(1, size_bytes // 1024)} KB"
 
 
 class SettingsPage(QWidget):
     reminder_enabled_changed = Signal(bool)
     test_reminder_requested = Signal()
+    data_restored = Signal()
+    reopen_onboarding_requested = Signal()
 
     def __init__(
         self,
         settings_store: SettingsStore,
         parent: QWidget | None = None,
         scale_manager: UiScaleManager | None = None,
+        backup_service=None,
+        restore_service=None,
+        schema_version: int | None = None,
     ):
         super().__init__(parent)
         self._settings = settings_store
         self._scale_manager = scale_manager
+        self._backup_service = backup_service
+        self._restore_service = restore_service
+        self._schema_version = schema_version
         self._build_ui()
+        self.refresh()
+
+    # ---------- 构建 ----------
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
@@ -60,31 +92,64 @@ class SettingsPage(QWidget):
         self._title_rule = PageTitleRule()
         layout.addWidget(self._title_rule)
 
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        content = QWidget()
+        body = QVBoxLayout(content)
+        body.setContentsMargins(0, 0, spx(6), 0)
+        body.setSpacing(12)
+
+        body.addWidget(self._build_appearance_card())
+        body.addWidget(self._build_reminder_card())
+        if self._backup_service is not None:
+            body.addWidget(self._build_data_card())
+        body.addWidget(self._build_app_card())
+        body.addStretch(1)
+        scroll.setWidget(content)
+        layout.addWidget(scroll, 1)
+
+    def _card(self, title: str) -> tuple[QFrame, QVBoxLayout]:
         card = QFrame()
         card.setObjectName("card")
         box = QVBoxLayout(card)
-        box.setContentsMargins(18, 16, 18, 16)
-        box.setSpacing(10)
+        box.setContentsMargins(18, 14, 18, 14)
+        box.setSpacing(8)
+        label = QLabel(title)
+        label.setObjectName("sectionTitle")
+        box.addWidget(label)
+        return card, box
 
-        section_title = QLabel("提醒")
-        section_title.setObjectName("sectionTitle")
-        box.addWidget(section_title)
+    def _build_appearance_card(self) -> QFrame:
+        card, box = self._card("外观")
+        theme_label = QLabel("当前主题：Aure Journal（墨绿书封 · 牛皮纸内页）")
+        theme_label.setObjectName("mutedLabel")
+        box.addWidget(theme_label)
+        if self._scale_manager is not None:
+            scale_row = QHBoxLayout()
+            scale_row.addWidget(QLabel("UI 缩放"))
+            scale_row.addWidget(UiScaleControl(self._scale_manager))
+            scale_row.addStretch(1)
+            box.addLayout(scale_row)
+        else:
+            hint = QLabel("UI 缩放入口位于每个页面右上角。")
+            hint.setObjectName("faintLabel")
+            box.addWidget(hint)
+        return card
 
+    def _build_reminder_card(self) -> QFrame:
+        card, box = self._card("提醒")
         self._reminder_check = QCheckBox("启用截止提醒")
         self._reminder_check.setChecked(self._settings.get_reminder_enabled())
-        self._reminder_check.toggled.connect(self._on_toggle)
+        self._reminder_check.toggled.connect(self._on_reminder_toggle)
         box.addWidget(self._reminder_check)
-
         runtime_hint = QLabel(_RUNTIME_HINT)
         runtime_hint.setObjectName("mutedLabel")
         runtime_hint.setWordWrap(True)
         box.addWidget(runtime_hint)
-
         rule_hint = QLabel(_RULE_HINT)
         rule_hint.setObjectName("faintLabel")
         rule_hint.setWordWrap(True)
         box.addWidget(rule_hint)
-
         test_row = QHBoxLayout()
         self._test_btn = QPushButton("发送测试提醒")
         self._test_btn.clicked.connect(self.test_reminder_requested.emit)
@@ -96,11 +161,145 @@ class SettingsPage(QWidget):
         test_row.addWidget(self._test_hint)
         test_row.addStretch(1)
         box.addLayout(test_row)
+        return card
 
-        layout.addWidget(card)
-        layout.addStretch(1)
+    def _build_data_card(self) -> QFrame:
+        card, box = self._card("数据")
+        dir_row = QHBoxLayout()
+        dir_label = QLabel(f"用户数据目录：{get_user_data_dir()}")
+        dir_label.setObjectName("mutedLabel")
+        dir_label.setWordWrap(True)
+        dir_row.addWidget(dir_label, 1)
+        open_dir_btn = QPushButton("打开数据目录")
+        open_dir_btn.clicked.connect(
+            lambda: open_directory(get_user_data_dir())
+        )
+        dir_row.addWidget(open_dir_btn)
+        box.addLayout(dir_row)
 
-    def _on_toggle(self, checked: bool) -> None:
+        action_row = QHBoxLayout()
+        action_row.setSpacing(7)
+        self._backup_btn = QPushButton("手动备份")
+        self._backup_btn.setProperty("buttonStyle", "primary")
+        self._backup_btn.clicked.connect(self._on_manual_backup)
+        action_row.addWidget(self._backup_btn)
+        self._restore_btn = QPushButton("恢复备份……")
+        self._restore_btn.clicked.connect(self._on_restore)
+        self._restore_btn.setEnabled(self._restore_service is not None)
+        action_row.addWidget(self._restore_btn)
+        action_row.addStretch(1)
+        box.addLayout(action_row)
+
+        self._auto_backup_check = QCheckBox(
+            "启用自动备份（每次启动检查，距上次超过 24 小时自动备份，"
+            "最多保留 7 份）"
+        )
+        self._auto_backup_check.setChecked(
+            self._settings.get_auto_backup_enabled()
+        )
+        self._auto_backup_check.toggled.connect(
+            self._settings.set_auto_backup_enabled
+        )
+        box.addWidget(self._auto_backup_check)
+
+        self._backup_status = QLabel()
+        self._backup_status.setObjectName("faintLabel")
+        self._backup_status.setWordWrap(True)
+        box.addWidget(self._backup_status)
+
+        recent_title = QLabel("最近备份")
+        recent_title.setObjectName("mutedLabel")
+        box.addWidget(recent_title)
+        recent_container = QWidget()
+        self._recent_box = QVBoxLayout(recent_container)
+        self._recent_box.setContentsMargins(0, 0, 0, 0)
+        self._recent_box.setSpacing(2)
+        box.addWidget(recent_container)
+        return card
+
+    def _build_app_card(self) -> QFrame:
+        card, box = self._card("应用")
+        onboarding_row = QHBoxLayout()
+        self._onboarding_label = QLabel()
+        self._onboarding_label.setObjectName("mutedLabel")
+        onboarding_row.addWidget(self._onboarding_label)
+        reopen_btn = QPushButton("重新打开引导")
+        reopen_btn.clicked.connect(self.reopen_onboarding_requested.emit)
+        onboarding_row.addWidget(reopen_btn)
+        onboarding_row.addStretch(1)
+        box.addLayout(onboarding_row)
+
+        misc_row = QHBoxLayout()
+        misc_row.setSpacing(7)
+        logs_btn = QPushButton("打开日志目录")
+        logs_btn.clicked.connect(lambda: open_directory(get_logs_dir()))
+        misc_row.addWidget(logs_btn)
+        about_btn = QPushButton("关于 Aure Schedule")
+        about_btn.clicked.connect(self._on_about)
+        misc_row.addWidget(about_btn)
+        misc_row.addStretch(1)
+        box.addLayout(misc_row)
+        return card
+
+    # ---------- 刷新 ----------
+
+    def refresh(self) -> None:
+        self._onboarding_label.setText(
+            "首次启动引导：已完成"
+            if self._settings.get_onboarding_completed()
+            else "首次启动引导：未完成"
+        )
+        if self._backup_service is None:
+            return
+        status_parts = []
+        last_auto = self._settings.get_last_auto_backup_at()
+        if last_auto:
+            status_parts.append(f"最近自动备份：{last_auto}")
+        error = getattr(self._backup_service, "last_auto_backup_error", None)
+        if error:
+            status_parts.append(f"最近自动备份错误：{error}")
+        self._backup_status.setText(
+            " · ".join(status_parts) if status_parts else "尚未进行自动备份。"
+        )
+        self._rebuild_recent_backups()
+
+    def _rebuild_recent_backups(self) -> None:
+        while self._recent_box.count():
+            item = self._recent_box.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.setParent(None)
+                widget.deleteLater()
+        backups = self._backup_service.list_backups(limit=5)
+        if not backups:
+            empty = QLabel("暂无备份。")
+            empty.setObjectName("faintLabel")
+            self._recent_box.addWidget(empty)
+            return
+        for info in backups:
+            row = QWidget()
+            row_box = QHBoxLayout(row)
+            row_box.setContentsMargins(0, 0, 0, 0)
+            row_box.setSpacing(8)
+            kind = "自动" if info.kind == "auto" else "手动"
+            label = QLabel(
+                f"{info.path.name} · {info.created_at:%Y-%m-%d %H:%M} · "
+                f"{_format_size(info.size_bytes)} · v{info.app_version} · {kind}"
+            )
+            label.setObjectName("faintLabel")
+            row_box.addWidget(label, 1)
+            open_btn = QPushButton("打开所在文件夹")
+            open_btn.setObjectName("linkButton")
+            open_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            open_btn.clicked.connect(
+                lambda _checked=False, p=info.path: open_directory(p.parent)
+            )
+            row_box.addWidget(open_btn)
+            self._recent_box.addWidget(row)
+
+    # ---------- 提醒 ----------
+
+    def _on_reminder_toggle(self, checked: bool) -> None:
         self._settings.set_reminder_enabled(checked)
         self._test_btn.setEnabled(checked)
         self._update_test_hint(checked)
@@ -110,6 +309,71 @@ class SettingsPage(QWidget):
         self._test_hint.setText(
             "" if checked else "提醒已关闭，测试提醒不可用。"
         )
+
+    # ---------- 备份 / 恢复 ----------
+
+    def _on_manual_backup(self) -> None:
+        try:
+            path = self._backup_service.create_backup(kind="manual")
+        except BackupError as exc:
+            QMessageBox.warning(self, "备份失败", str(exc))
+            return
+        self.refresh()
+        QMessageBox.information(
+            self, "备份完成", f"备份已保存到：\n{path}"
+        )
+
+    def _pick_backup_file(self) -> str | None:
+        path, _filter = QFileDialog.getOpenFileName(
+            self, "选择备份文件",
+            str(self._backup_service.manual_dir),
+            "Aure Schedule 备份 (*.zip)",
+        )
+        return path or None
+
+    def _confirm_restore(self) -> bool:
+        box = QMessageBox(self)
+        box.setWindowTitle("恢复备份")
+        box.setText(_RESTORE_WARNING)
+        restore_btn = box.addButton(
+            "恢复并替换当前数据", QMessageBox.ButtonRole.AcceptRole
+        )
+        cancel_btn = box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(cancel_btn)
+        box.exec()
+        return box.clickedButton() is restore_btn
+
+    def _on_restore(self) -> None:
+        if self._restore_service is None:
+            return
+        path = self._pick_backup_file()
+        if not path:
+            return
+        try:
+            self._restore_service.validate_backup(path)
+        except BackupError as exc:
+            QMessageBox.warning(self, "无法恢复", str(exc))
+            return
+        if not self._confirm_restore():
+            return
+        try:
+            rollback = self._restore_service.restore_backup(path)
+        except BackupError as exc:
+            QMessageBox.warning(self, "恢复失败", str(exc))
+            self.refresh()
+            return
+        self.refresh()
+        self.data_restored.emit()
+        QMessageBox.information(
+            self, "恢复完成",
+            "备份已恢复。建议重启应用以确保所有页面完全刷新。\n"
+            f"恢复前数据的回滚备份：\n{rollback}",
+        )
+
+    # ---------- 其他 ----------
+
+    def _on_about(self) -> None:
+        AboutDialog(self._schema_version, parent=self).exec()
 
     def apply_ui_scale(self) -> None:
         self._title_rule.apply_ui_scale()

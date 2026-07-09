@@ -53,6 +53,19 @@ def get_settings_file_path() -> Path:
     return get_settings_dir() / SETTINGS_FILE_NAME
 
 
+def get_backups_dir() -> Path:
+    """备份根目录：%APPDATA%\\Aure_Schedule\\backups"""
+    return get_user_data_dir() / "backups"
+
+
+def get_manual_backup_dir() -> Path:
+    return get_backups_dir() / "manual"
+
+
+def get_auto_backup_dir() -> Path:
+    return get_backups_dir() / "auto"
+
+
 def get_theme_assets_dir() -> Path:
     """Aure Journal 主题装饰资源目录（项目内只读资源，非用户数据）。"""
     return _PROJECT_ROOT / "assets" / "theme" / "aure"
@@ -69,6 +82,8 @@ def ensure_directories() -> None:
     应用入口捕获后向用户展示日志位置提示并安全退出。
     """
     for directory in (
-        get_user_data_dir(), get_data_dir(), get_logs_dir(), get_settings_dir()
+        get_user_data_dir(), get_data_dir(), get_logs_dir(),
+        get_settings_dir(), get_backups_dir(),
+        get_manual_backup_dir(), get_auto_backup_dir(),
     ):
         directory.mkdir(parents=True, exist_ok=True)
