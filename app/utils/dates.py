@@ -35,6 +35,17 @@ def add_months(base: date, delta: int) -> date:
     return clamp_day(year, month, base.day)
 
 
+def week_bounds(day: date) -> tuple[date, date]:
+    """返回 day 所在周的（周一, 周日）；周从周一开始。"""
+    start = day - timedelta(days=day.weekday())
+    return start, start + timedelta(days=6)
+
+
+def shift_week(week_start: date, delta: int) -> tuple[date, date]:
+    """按整周偏移：delta=-1 上一周，+1 下一周。"""
+    return week_bounds(week_start + timedelta(weeks=delta))
+
+
 def format_plan_text(planned_date, planned_time, today: date) -> str:
     """任务总览“计划”列的紧凑摘要。
 

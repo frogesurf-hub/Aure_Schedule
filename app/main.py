@@ -26,11 +26,21 @@ from app.database.repositories.task_goal_link_repository import (
 from app.database.repositories.recurrence_repository import (
     RecurrenceRuleRepository,
 )
+from app.database.repositories.reminder_repository import ReminderRepository
+from app.database.repositories.task_reflection_repository import (
+    TaskReflectionRepository,
+)
+from app.database.repositories.weekly_review_repository import (
+    WeeklyReviewRepository,
+)
 from app.services.goal_service import GoalService
+from app.services.reflection_service import ReflectionService
+from app.services.weekly_review_service import WeeklyReviewService
 from app.services.recurring_task_service import (
     GENERATION_HORIZON_DAYS,
     RecurringTaskService,
 )
+from app.services.reminder_service import ReminderService
 from app.services.task_dependency_service import TaskDependencyService
 from app.services.task_service import TaskService
 from app.ui.main_window import MainWindow
@@ -75,6 +85,23 @@ def main() -> int:
         recurring_service = RecurringTaskService(
             RecurrenceRuleRepository(db), task_repository
         )
+        settings_store = SettingsStore()
+        reminder_service = ReminderService(
+            service, ReminderRepository(db),
+            dependency_service=dependency_service,
+        )
+        recurrence_repository = RecurrenceRuleRepository(db)
+        reflection_repository = TaskReflectionRepository(db)
+        weekly_review_service = WeeklyReviewService(
+            service,
+            task_repository,
+            recurrence_repository=recurrence_repository,
+            review_repository=WeeklyReviewRepository(db),
+            reflection_repository=reflection_repository,
+        )
+        reflection_service = ReflectionService(
+            service, task_repository, reflection_repository
+        )
         service.reconcile_overdue_events()
         # 启动时为 active 周期规则幂等补充今天起 30 天的实例
         today = service.current_time().date()
@@ -84,6 +111,10 @@ def main() -> int:
         window = MainWindow(
             service, goal_service, dependency_service, scale_manager,
             recurring_service=recurring_service,
+            reminder_service=reminder_service,
+            settings_store=settings_store,
+            weekly_review_service=weekly_review_service,
+            reflection_service=reflection_service,
         )
     except Exception:
         logging.getLogger(LOGGER_NAME).exception("初始化失败")
@@ -98,6 +129,8 @@ def main() -> int:
         return 1
 
     window.show()
+    # 窗口显示后执行一次启动提醒检查并开始运行期调度
+    window.start_reminders()
     exit_code = app.exec()
     logger.info("Aure Schedule 退出，代码 %s", exit_code)
     db.close()
