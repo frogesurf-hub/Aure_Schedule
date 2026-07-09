@@ -62,6 +62,9 @@ class MainWindow(QMainWindow):
         settings_store=None,
         weekly_review_service=None,
         reflection_service=None,
+        backup_service=None,
+        restore_service=None,
+        schema_version=None,
     ):
         super().__init__()
         self._service = service
@@ -125,7 +128,13 @@ class MainWindow(QMainWindow):
             else PlaceholderPage("周期任务", scale_manager=scale_manager)
         )
         self._settings_page = (
-            SettingsPage(settings_store, scale_manager=scale_manager)
+            SettingsPage(
+                settings_store,
+                scale_manager=scale_manager,
+                backup_service=backup_service,
+                restore_service=restore_service,
+                schema_version=schema_version,
+            )
             if settings_store is not None
             else PlaceholderPage("设置", scale_manager=scale_manager)
         )
@@ -218,6 +227,11 @@ class MainWindow(QMainWindow):
             )
             self._settings_page.test_reminder_requested.connect(
                 self._on_test_reminder
+            )
+            # v1.0：恢复备份后全量刷新；设置页可重新打开引导
+            self._settings_page.data_restored.connect(self.refresh_all_pages)
+            self._settings_page.reopen_onboarding_requested.connect(
+                self.show_onboarding
             )
         self._nav.currentRowChanged.connect(self._on_nav_changed)
         self._nav.setCurrentRow(0)
@@ -317,6 +331,22 @@ class MainWindow(QMainWindow):
         self._dashboard.refresh()
         self._overview.refresh()
         self._calendar.refresh()
+
+    def refresh_all_pages(self) -> None:
+        """恢复备份等全局数据变化后，刷新全部页面。"""
+        for index in range(self._stack.count()):
+            page = self._stack.widget(index)
+            refresh = getattr(page, "refresh", None)
+            if callable(refresh):
+                refresh()
+
+    def show_onboarding(self) -> None:
+        """打开首次启动引导（完成或跳过后写入 settings）。"""
+        if self._settings_store is None:
+            return
+        from app.ui.dialogs.onboarding_dialog import OnboardingDialog
+
+        OnboardingDialog(self._settings_store, parent=self).exec()
 
     def _on_go_to_calendar(self, day) -> None:
         self._nav.setCurrentRow(NAV_CALENDAR)
