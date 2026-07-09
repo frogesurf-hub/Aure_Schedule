@@ -7,25 +7,35 @@ from __future__ import annotations
 
 from datetime import date, datetime
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QMessageBox,
     QPushButton,
     QScrollArea,
     QVBoxLayout,
     QWidget,
 )
 
+from app.database.connection import DatabaseError
 from app.models.goal import Goal
 from app.models.task_dependency import TaskDependencySummary
 from app.services.task_dependency_service import TaskDependencyService
-from app.services.task_service import DayPlan, TaskService
+from app.services.task_service import (
+    DayPlan,
+    TaskService,
+    TaskServiceError,
+    TaskValidationError,
+)
 from app.ui.dialogs.task_dialog import TaskDialog
 from app.ui.scaling import UiScaleManager, spx
-from app.ui.widgets.calendar_day_cell import CalendarDayCell
+from app.ui.widgets.calendar_day_cell import (
+    CalendarDayCell,
+    plan_task_payload,
+)
 from app.ui.widgets.calendar_task_item import CalendarTaskItem
 from app.ui.widgets.decorations import PageTitleRule
 from app.ui.widgets.scale_control import UiScaleControl
@@ -35,6 +45,9 @@ _MAX_GRID_ROWS = 7  # 表头 1 行 + 最多 6 周
 
 
 class CalendarPlanningPage(QWidget):
+    # 拖动改期成功后通知主窗口刷新任务总览 / 首页
+    tasks_changed = Signal()
+
     def __init__(
         self,
         service: TaskService,
@@ -226,6 +239,7 @@ class CalendarPlanningPage(QWidget):
                 )
                 cell.day_clicked.connect(self._on_day_clicked)
                 cell.task_clicked.connect(self._open_task_editor)
+                cell.task_dropped.connect(self._on_task_dropped)
                 self._grid.addWidget(cell, row, column)
         # 周数在 4～6 之间变化：未使用的行 stretch 归零
         for row in range(1, _MAX_GRID_ROWS):
@@ -282,6 +296,12 @@ class CalendarPlanningPage(QWidget):
             self._sections_box.insertWidget(index, empty)
             return index + 1
         for task in tasks:
+            # 仅“计划任务”区（kind="planned"）的未完成条目可拖；
+            # “当天截止”区只可点击编辑，不作为拖拽源
+            payload = (
+                plan_task_payload(task, self._selected_date)
+                if kind == "planned" else None
+            )
             item = CalendarTaskItem(
                 task,
                 kind,
@@ -290,6 +310,7 @@ class CalendarPlanningPage(QWidget):
                 goals=self._task_goals.get(task.id, []),
                 dependency_summary=self._dependency_summaries.get(task.id),
                 recurrence_label=self._recurrence_labels.get(task.id),
+                drag_payload=payload,
             )
             item.clicked.connect(self._open_task_editor)
             self._sections_box.insertWidget(index, item)
@@ -323,6 +344,75 @@ class CalendarPlanningPage(QWidget):
     def go_to_date(self, day: date) -> None:
         """公开入口：跳到并选中指定日期（供跨页面导航使用）。"""
         self._go_to_date(day)
+
+    # ---------- 拖动改计划日期 ----------
+
+    def _on_task_dropped(self, task_id: int, target_date: date) -> None:
+        """月视图内拖动：只改 planned_date；晚于截止需确认，失败回滚。"""
+        try:
+            preview = self._service.preview_plan_date_move(task_id, target_date)
+        except TaskValidationError as exc:
+            QMessageBox.warning(self, "无法调整计划", str(exc))
+            return
+        if preview.is_noop:
+            return  # 拖回原日期：安静结束，不写库、不刷新
+        confirmed_late = False
+        if preview.requires_late_confirm:
+            if not self._confirm_late(preview):
+                return  # 取消：不写库、不刷新、日历维持原状
+            confirmed_late = True
+        try:
+            self._service.move_task_plan_date(
+                task_id, target_date, confirmed_late=confirmed_late
+            )
+        except (TaskServiceError, DatabaseError) as exc:
+            QMessageBox.warning(self, "调整失败", str(exc))
+            self.refresh()  # 写入失败：从数据库真实状态恢复原位置
+            return
+        # 成功后目标日期成为选中日期，右侧单日面板切到目标日期，
+        # 用户无需再点一次即可看到任务已过去（月格拖拽同样适用）
+        self._selected_date = target_date
+        self._visible_month = (target_date.year, target_date.month)
+        self.refresh()
+        self.tasks_changed.emit()   # 同步刷新任务总览 / 首页
+        self._show_toast(f"已安排至 {target_date.month}月{target_date.day}日")
+
+    def _confirm_late(self, preview) -> bool:
+        """计划日期晚于截止日期的确认；返回 True 表示仍要调整。"""
+        box = QMessageBox(self)
+        box.setWindowTitle("计划晚于截止")
+        box.setText(
+            "该任务的计划日期将晚于截止日期。\n\n"
+            f"计划日期：{preview.target_date:%Y-%m-%d}\n"
+            f"截止日期：{preview.due_date:%Y-%m-%d}\n\n"
+            "仍要调整计划吗？"
+        )
+        confirm_btn = box.addButton(
+            "仍然调整", QMessageBox.ButtonRole.AcceptRole
+        )
+        cancel_btn = box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(cancel_btn)
+        box.exec()
+        return box.clickedButton() is confirm_btn
+
+    def _show_toast(self, text: str) -> None:
+        """轻量、短暂的成功反馈；不用模态框、不发系统通知。"""
+        toast = getattr(self, "_toast", None)
+        if toast is None:
+            toast = QLabel(self)
+            toast.setObjectName("calendarToast")
+            toast.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self._toast = toast
+        toast.setText(text)
+        toast.adjustSize()
+        margin = spx(16)
+        toast.move(
+            max(margin, self.width() - toast.width() - margin),
+            self.height() - toast.height() - margin,
+        )
+        toast.show()
+        toast.raise_()
+        QTimer.singleShot(1600, toast.hide)
 
     def _on_create_for_selected(self) -> None:
         dialog = TaskDialog(

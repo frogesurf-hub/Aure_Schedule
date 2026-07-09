@@ -4,6 +4,8 @@ iniconfig==2.3.0
 packaging==26.2
 pluggy==1.6.0
 Pygments==2.20.0
+# v0.8 原生 Windows 本地通知（可选：缺失时自动回退到应用内 Toast）
+winotify>=1.1,<1.2
 PySide6==6.11.1
 PySide6_Addons==6.11.1
 PySide6_Essentials==6.11.1

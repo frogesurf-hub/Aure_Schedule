@@ -422,6 +422,46 @@ QFrame#calendarDayCell[selected="true"] {
     background-color: @selected; border: 2px solid @gold;
 }
 QFrame#calendarDayCell[selected="true"]:hover { background-color: @selected; }
+/* 拖放目标高亮：浅古金纸签 + 古金边框（无霓虹 / 闪烁） */
+QFrame#calendarDayCell[dropHover="true"] {
+    background-color: rgba(228, 193, 90, 0.30); border: 2px solid @gold;
+}
+/* 拖动改期成功的轻量短暂反馈：深墨绿书封底 + 浅纸字 */
+#calendarToast {
+    background-color: @primary; color: #EAD9B4;
+    border: 1px solid @gold; border-radius: 6px;
+    padding: 6px 14px; font-size: 12px; font-weight: 600;
+}
+
+/* ---------- 提醒（v0.8） ---------- */
+/* 应用内 Toast：纸面卡片，逾期用克制砖红边框，其余用古金 */
+QFrame#reminderToast {
+    background-color: @card; border: 1px solid @gold; border-radius: 8px;
+}
+QFrame#reminderToast[severity="overdue"] { border: 1px solid @brick; }
+#reminderToastTitle { font-size: 13px; font-weight: 600; color: @text; }
+#reminderToastBody { font-size: 12px; color: @muted; }
+
+/* 首页“需要关注”区域：逾期砖红、今天古金、近期低调纸签 */
+QFrame#attentionCard {
+    background-color: @card; border: 1px solid @border; border-radius: 8px;
+}
+#attentionTitle { font-size: 14px; font-weight: 600; color: @leatherMid; }
+QFrame#attentionRow {
+    background: transparent; border: none; border-bottom: 1px solid @divider;
+    border-left: 3px solid transparent;
+}
+QFrame#attentionRow[severity="overdue"] {
+    border-left: 3px solid @brick;
+    background-color: rgba(156, 72, 56, 0.07);
+}
+QFrame#attentionRow[severity="today"] { border-left: 3px solid @gold; }
+QFrame#attentionRow[severity="soon"] {
+    border-left: 3px solid rgba(184, 134, 36, 0.35);
+}
+#attentionDetailOverdue { color: @brick; font-weight: 600; font-size: 12px; }
+#attentionDetailToday { color: @gold; font-weight: 600; font-size: 12px; }
+#attentionDetailSoon { color: @muted; font-size: 12px; }
 #dayNumber { font-weight: 600; font-size: 13px; }
 #dueMarker { color: @brick; font-size: 9px; }
 #starMarker { color: @gold; font-size: 11px; }

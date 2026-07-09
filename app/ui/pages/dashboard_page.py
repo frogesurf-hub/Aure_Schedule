@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.models.goal import GOAL_TYPE_LABELS, Goal
+from app.models.reminder import AttentionItem, ReminderSeverity
 from app.models.task_goal_link import GoalTaskStats
 from app.models.task import Task, importance_label, importance_stars
 from app.models.task_dependency import TaskDependencySummary
@@ -38,9 +39,27 @@ def overdue_duration_text(task: Task, now: datetime) -> str:
     return f"已逾期 {seconds // (24 * 60 * 60)} 天"
 
 
+class _ClickableFrame(QFrame):
+    """可点击的行框；点击发出 clicked(task_id)。"""
+
+    clicked = Signal(int)
+
+    def __init__(self, task_id: int, parent: QWidget | None = None):
+        super().__init__(parent)
+        self._task_id = task_id
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def mouseReleaseEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit(self._task_id)
+        super().mouseReleaseEvent(event)
+
+
 class DashboardPage(QWidget):
     view_all_requested = Signal()
     view_goals_requested = Signal()
+    view_weekly_requested = Signal()
+    view_repentance_requested = Signal()
 
     def __init__(
         self,
@@ -49,12 +68,16 @@ class DashboardPage(QWidget):
         parent: QWidget | None = None,
         dependency_service: TaskDependencyService | None = None,
         scale_manager: UiScaleManager | None = None,
+        reminder_service=None,
+        weekly_review_service=None,
     ):
         super().__init__(parent)
         self._service = service
         self._goal_service = goal_service
         self._dependency_service = dependency_service
         self._scale_manager = scale_manager
+        self._reminder_service = reminder_service
+        self._weekly_review_service = weekly_review_service
         self._overdue_tasks: list[Task] = []
         self._goal_overview: list[Goal] = []
         self._goal_task_stats: dict[int, GoalTaskStats] = {}
@@ -91,6 +114,36 @@ class DashboardPage(QWidget):
 
         self._title_rule = PageTitleRule()
         layout.addWidget(self._title_rule)
+
+        # 周总结 / 忏悔页轻量联动行（v0.9）
+        self._week_stats_label = None
+        if self._weekly_review_service is not None:
+            week_row = QHBoxLayout()
+            week_row.setSpacing(8)
+            self._week_stats_label = QLabel()
+            self._week_stats_label.setObjectName("mutedLabel")
+            week_row.addWidget(self._week_stats_label)
+            weekly_btn = QPushButton("查看周总结")
+            weekly_btn.setObjectName("linkButton")
+            weekly_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            weekly_btn.clicked.connect(self.view_weekly_requested.emit)
+            week_row.addWidget(weekly_btn)
+            self._repentance_hint = QLabel()
+            self._repentance_hint.setObjectName("faintLabel")
+            week_row.addWidget(self._repentance_hint)
+            repentance_btn = QPushButton("打开忏悔页")
+            repentance_btn.setObjectName("linkButton")
+            repentance_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            repentance_btn.clicked.connect(self.view_repentance_requested.emit)
+            week_row.addWidget(repentance_btn)
+            week_row.addStretch(1)
+            layout.addLayout(week_row)
+
+        # “需要关注”区域（与提醒开关无关；无提醒服务时不显示）
+        self._attention_section = None
+        if self._reminder_service is not None:
+            self._attention_section = self._build_attention_section()
+            layout.addWidget(self._attention_section)
 
         stats_row = QHBoxLayout()
         stats_row.setSpacing(14)
@@ -178,6 +231,35 @@ class DashboardPage(QWidget):
         section_layout.addWidget(scroll, 1)
         layout.addWidget(upcoming_section, 1)
 
+    def _build_attention_section(self) -> QFrame:
+        card = QFrame()
+        card.setObjectName("attentionCard")
+        box = QVBoxLayout(card)
+        box.setContentsMargins(18, 14, 18, 12)
+        box.setSpacing(6)
+        header = QHBoxLayout()
+        title = QLabel("需要关注")
+        title.setObjectName("attentionTitle")
+        self._attention_count_label = QLabel()
+        self._attention_count_label.setObjectName("faintLabel")
+        view_all = QPushButton("查看任务总览")
+        view_all.setObjectName("linkButton")
+        view_all.setCursor(Qt.CursorShape.PointingHandCursor)
+        view_all.clicked.connect(self.view_all_requested.emit)
+        self._attention_more_btn = view_all
+        header.addWidget(title)
+        header.addStretch(1)
+        header.addWidget(self._attention_count_label)
+        header.addWidget(view_all)
+        box.addLayout(header)
+        container = QWidget()
+        self._attention_layout = QVBoxLayout(container)
+        self._attention_layout.setContentsMargins(0, 0, 0, 0)
+        self._attention_layout.setSpacing(0)
+        self._attention_layout.addStretch(1)
+        box.addWidget(container)
+        return card
+
     def apply_ui_scale(self) -> None:
         """按当前全局缩放重设代码内尺寸（基准值 × 倍率，不累乘）。"""
         self._title_rule.apply_ui_scale()
@@ -248,6 +330,85 @@ class DashboardPage(QWidget):
         self._rebuild_goals(goals)
         self._rebuild_overdue(summary.overdue, summary.generated_at)
         self._rebuild_upcoming(summary.upcoming)
+        if self._attention_section is not None:
+            self._rebuild_attention()
+        if self._week_stats_label is not None:
+            completed, delays, overdue_count = (
+                self._weekly_review_service.quick_week_stats()
+            )
+            self._week_stats_label.setText(
+                f"本周完成 {completed} 项 · 延期 {delays} 次 · "
+                f"当前逾期 {overdue_count} 项"
+            )
+            self._repentance_hint.setText(
+                "当前逾期任务较多，建议进行复盘"
+                if overdue_count >= 3 else ""
+            )
+
+    def _rebuild_attention(self) -> None:
+        self._clear_rows(self._attention_layout)
+        items, total = self._reminder_service.attention_items()
+        if not items:
+            self._attention_count_label.setText("")
+            self._attention_more_btn.setVisible(False)
+            empty = QLabel("当前没有需要关注的截止任务。")
+            empty.setObjectName("emptyLabel")
+            empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            empty.setContentsMargins(0, 10, 0, 10)
+            self._attention_layout.insertWidget(0, empty)
+            return
+        self._attention_count_label.setText(f"共 {total} 项")
+        self._attention_more_btn.setVisible(total > len(items))
+        for index, item in enumerate(items):
+            self._attention_layout.insertWidget(
+                index, self._make_attention_row(item)
+            )
+
+    def _make_attention_row(self, item: AttentionItem) -> QFrame:
+        row = _ClickableFrame(item.task_id)
+        row.setObjectName("attentionRow")
+        row.setProperty("severity", item.severity.value)
+        row.clicked.connect(self._open_task_editor)
+        box = QHBoxLayout(row)
+        box.setContentsMargins(10, 8, 10, 8)
+        box.setSpacing(10)
+        detail = QLabel(item.detail)
+        detail.setObjectName({
+            ReminderSeverity.OVERDUE: "attentionDetailOverdue",
+            ReminderSeverity.TODAY: "attentionDetailToday",
+            ReminderSeverity.SOON: "attentionDetailSoon",
+        }[item.severity])
+        detail.setMinimumWidth(spx(72))
+        title = QLabel(item.title)
+        due = f"{item.due_date:%m-%d}"
+        if item.due_time is not None:
+            due += f" {item.due_time:%H:%M}"
+        meta = QLabel(f"{due} · {item.status_text}")
+        meta.setObjectName("mutedLabel")
+        box.addWidget(detail)
+        box.addWidget(title, 1)
+        if item.is_recurrence:
+            tag = QLabel("↻ 周期")
+            tag.setObjectName("recurrenceTag")
+            box.addWidget(tag)
+        if item.waiting:
+            badge = QLabel(f"等待前置 {item.waiting}")
+            badge.setObjectName("waitingBadge")
+            box.addWidget(badge)
+        box.addWidget(meta)
+        return row
+
+    def _open_task_editor(self, task_id: int) -> None:
+        task = self._service.get_task(task_id)
+        if task is None:
+            self.refresh()
+            return
+        dialog = TaskDialog(
+            self._service, task=task, parent=self,
+            dependency_service=self._dependency_service,
+        )
+        if dialog.exec() == TaskDialog.DialogCode.Accepted:
+            self.refresh()
 
     def _waiting_badge(self, task: Task) -> QLabel | None:
         """未完成且有未完成前置任务时返回小型等待提示，否则 None。"""

@@ -12,10 +12,18 @@ from app.database.repositories.recurrence_repository import (
 from app.database.repositories.task_dependency_repository import (
     TaskDependencyRepository,
 )
+from app.database.repositories.reminder_repository import ReminderRepository
+from app.database.repositories.task_reflection_repository import (
+    TaskReflectionRepository,
+)
 from app.database.repositories.task_repository import TaskRepository
 from app.database.repositories.task_goal_link_repository import TaskGoalLinkRepository
+from app.database.repositories.weekly_review_repository import (
+    WeeklyReviewRepository,
+)
 from app.services.goal_service import GoalService
 from app.services.recurring_task_service import RecurringTaskService
+from app.services.reminder_service import ReminderService
 from app.services.task_dependency_service import TaskDependencyService
 from app.services.task_service import TaskService
 
@@ -62,6 +70,21 @@ def rule_repository(db):
 @pytest.fixture
 def recurring_service(rule_repository, repository):
     return RecurringTaskService(rule_repository, repository)
+
+
+@pytest.fixture
+def reminder_repository(db):
+    return ReminderRepository(db)
+
+
+@pytest.fixture
+def review_repository(db):
+    return WeeklyReviewRepository(db)
+
+
+@pytest.fixture
+def reflection_repository(db):
+    return TaskReflectionRepository(db)
 
 
 @pytest.fixture

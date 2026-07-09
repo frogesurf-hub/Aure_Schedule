@@ -41,6 +41,25 @@ class TaskNotFoundError(TaskServiceError):
         super().__init__(message)
 
 
+class PlanLateConfirmationError(TaskValidationError):
+    """拖动计划日期晚于截止日期，需要用户确认后才能执行。"""
+
+    def __init__(self, message: str = "计划日期晚于截止日期，需要确认。"):
+        super().__init__(message)
+
+
+@dataclass(frozen=True)
+class PlanMovePreview:
+    """日历拖动改计划日期的预检查结果。"""
+
+    task_id: int
+    target_date: date
+    current_planned_date: date | None
+    due_date: date
+    is_noop: bool                 # 目标日期与当前计划日期相同
+    requires_late_confirm: bool   # 目标日期晚于截止日期，需确认
+
+
 @dataclass
 class DashboardSummary:
     today: date
@@ -602,6 +621,71 @@ class TaskService:
         return self.get_calendar_days(day, day, now).get(
             day, DayPlan(day=day)
         )
+
+    # ---------- v0.7 日历拖动改计划日期 ----------
+
+    def _validate_plan_move(self, task_id: int, target_date):
+        """拖动改计划日期的公共校验；返回 (task, target)。"""
+        task = self._must_get(task_id)
+        if task.is_completed:
+            raise TaskValidationError("已完成任务不能在日历中拖动改期。")
+        if task.planned_date is None:
+            raise TaskValidationError(
+                "只有已安排计划日期的任务才能在日历中拖动。"
+            )
+        target = _normalize_planned_date(target_date)
+        if target is None:
+            raise TaskValidationError("目标日期无效。")
+        return task, target
+
+    def preview_plan_date_move(
+        self, task_id: int, target_date
+    ) -> PlanMovePreview:
+        """拖动前预检查：是否 no-op、是否需要“晚于截止”确认。
+
+        计划安排只按日期比较：目标日期 == 截止日期不触发确认。
+        """
+        task, target = self._validate_plan_move(task_id, target_date)
+        is_noop = target == task.planned_date
+        requires_late = (not is_noop) and target > task.due_date
+        return PlanMovePreview(
+            task_id=task.id,
+            target_date=target,
+            current_planned_date=task.planned_date,
+            due_date=task.due_date,
+            is_noop=is_noop,
+            requires_late_confirm=requires_late,
+        )
+
+    def move_task_plan_date(
+        self,
+        task_id: int,
+        target_date,
+        confirmed_late: bool = False,
+        now: datetime | None = None,
+    ) -> Task:
+        """只修改 planned_date（保留计划时间、截止、状态、目标、依赖等）。
+
+        - 目标日期与当前计划日期相同：no-op，不写库、不改 updated_at；
+        - 目标日期晚于截止且未确认：抛 PlanLateConfirmationError；
+        - 周期实例：额外置 is_recurrence_override=1（同一事务），
+          rule_id 与 occurrence_date 不变，绝不新建 / 删除实例。
+        """
+        task, target = self._validate_plan_move(task_id, target_date)
+        if target == task.planned_date:
+            return task  # no-op：不触发任何写入
+        if target > task.due_date and not confirmed_late:
+            raise PlanLateConfirmationError()
+        current = self._now(now)
+        # 周期实例被单独改期即视为覆盖；普通任务保持原 override 值（False）
+        is_override = task.is_recurrence_override or task.is_recurrence_instance
+        self._repo.update_plan_date(task.id, target, is_override, current)
+        logger.info(
+            "拖动改计划日期 #%s：%s -> %s%s",
+            task.id, task.planned_date, target,
+            "（周期实例 override）" if task.is_recurrence_instance else "",
+        )
+        return self._repo.get(task.id)
 
     def get_dashboard_summary(
         self, now: datetime | None = None

@@ -279,6 +279,85 @@ ON tasks(recurrence_rule_id)
 WHERE recurrence_rule_id IS NOT NULL
 """
 
+# v0.8：提醒递送去重表。快照 due_date/due_time，使任务延期或改截止后
+# 能获得新的提醒资格，旧记录不会永久抑制新提醒。
+_CREATE_REMINDER_DELIVERIES_TABLE = """
+CREATE TABLE IF NOT EXISTS task_reminder_deliveries (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id            INTEGER NOT NULL,
+    reminder_kind      TEXT NOT NULL
+                       CHECK (reminder_kind IN (
+                           'startup_due_today', 'startup_due_soon',
+                           'nightly_due_soon', 'due_day_slot')),
+    reminder_date      TEXT NOT NULL,
+    reminder_slot      TEXT NOT NULL DEFAULT '',
+    due_date_snapshot  TEXT NOT NULL,
+    due_time_snapshot  TEXT NOT NULL DEFAULT '',
+    delivered_at       TEXT NOT NULL,
+    FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
+)
+"""
+
+_CREATE_REMINDER_DELIVERIES_UNIQUE_INDEX = """
+CREATE UNIQUE INDEX IF NOT EXISTS uq_task_reminder_delivery
+ON task_reminder_deliveries(
+    task_id, reminder_kind, reminder_date, reminder_slot,
+    due_date_snapshot, due_time_snapshot
+)
+"""
+
+# v0.9：周总结与任务复盘。只记录统计快照与手写文字，
+# 绝不反向修改任务、目标、周期或提醒数据。
+_CREATE_WEEKLY_REVIEWS_TABLE = """
+CREATE TABLE IF NOT EXISTS weekly_reviews (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    week_start     TEXT NOT NULL,
+    week_end       TEXT NOT NULL,
+    summary_text   TEXT NOT NULL DEFAULT '',
+    wins_text      TEXT NOT NULL DEFAULT '',
+    problems_text  TEXT NOT NULL DEFAULT '',
+    next_week_text TEXT NOT NULL DEFAULT '',
+    snapshot_json  TEXT,
+    created_at     TEXT NOT NULL,
+    updated_at     TEXT NOT NULL,
+    UNIQUE (week_start, week_end)
+)
+"""
+
+_CREATE_WEEKLY_REVIEWS_WEEK_INDEX = """
+CREATE INDEX IF NOT EXISTS idx_weekly_reviews_week
+ON weekly_reviews(week_start)
+"""
+
+_CREATE_TASK_REFLECTIONS_TABLE = """
+CREATE TABLE IF NOT EXISTS task_reflections (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id          INTEGER NOT NULL,
+    reflection_type  TEXT NOT NULL
+                     CHECK (reflection_type IN (
+                         'overdue', 'postponed', 'skipped',
+                         'unfinished', 'manual')),
+    week_start       TEXT,
+    week_end         TEXT,
+    reason_text      TEXT NOT NULL DEFAULT '',
+    lesson_text      TEXT NOT NULL DEFAULT '',
+    next_action_text TEXT NOT NULL DEFAULT '',
+    created_at       TEXT NOT NULL,
+    updated_at       TEXT NOT NULL,
+    FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
+)
+"""
+
+_CREATE_TASK_REFLECTIONS_TASK_INDEX = """
+CREATE INDEX IF NOT EXISTS idx_task_reflections_task
+ON task_reflections(task_id)
+"""
+
+_CREATE_TASK_REFLECTIONS_WEEK_INDEX = """
+CREATE INDEX IF NOT EXISTS idx_task_reflections_week
+ON task_reflections(week_start, week_end)
+"""
+
 
 @dataclass(frozen=True)
 class Migration:
@@ -360,6 +439,25 @@ MIGRATIONS: tuple[Migration, ...] = (
             _ADD_TASK_RECURRENCE_OVERRIDE,
             _CREATE_TASKS_RECURRENCE_UNIQUE_INDEX,
             _CREATE_TASKS_RECURRENCE_RULE_INDEX,
+        ),
+    ),
+    Migration(
+        version=8,
+        description="创建提醒递送去重表",
+        statements=(
+            _CREATE_REMINDER_DELIVERIES_TABLE,
+            _CREATE_REMINDER_DELIVERIES_UNIQUE_INDEX,
+        ),
+    ),
+    Migration(
+        version=9,
+        description="创建周总结与任务复盘表",
+        statements=(
+            _CREATE_WEEKLY_REVIEWS_TABLE,
+            _CREATE_WEEKLY_REVIEWS_WEEK_INDEX,
+            _CREATE_TASK_REFLECTIONS_TABLE,
+            _CREATE_TASK_REFLECTIONS_TASK_INDEX,
+            _CREATE_TASK_REFLECTIONS_WEEK_INDEX,
         ),
     ),
 )

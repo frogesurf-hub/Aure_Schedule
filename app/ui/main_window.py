@@ -15,15 +15,25 @@ from PySide6.QtWidgets import (
 
 from app import __version__
 from app.services.goal_service import GoalService
+from app.services.notification_service import (
+    FallbackNotifier,
+    InAppToastNotifier,
+    create_windows_notifier,
+)
+from app.services.reminder_scheduler import ReminderScheduler
 from app.services.task_service import TaskService
 from app.ui.pages.calendar_planning_page import CalendarPlanningPage
 from app.ui.pages.dashboard_page import DashboardPage
 from app.ui.pages.goal_center_page import GoalCenterPage
 from app.ui.pages.placeholder_page import PlaceholderPage
 from app.ui.pages.recurring_tasks_page import RecurringTasksPage
+from app.ui.pages.repentance_page import RepentancePage
+from app.ui.pages.settings_page import SettingsPage
 from app.ui.pages.task_overview_page import TaskOverviewPage
+from app.ui.pages.weekly_review_page import WeeklyReviewPage
 from app.ui.scaling import UiScaleManager, spx
 from app.ui.widgets.decorations import BRAND_DIVIDER_SVG, BotanicalOrnament
+from app.ui.widgets.in_app_toast import ToastHost
 
 NAV_ITEMS = (
     "首页", "任务总览", "日历计划", "周期任务",
@@ -34,6 +44,9 @@ NAV_OVERVIEW = 1
 NAV_CALENDAR = 2
 NAV_RECURRING = 3
 NAV_GOALS = 4
+NAV_WEEKLY = 5
+NAV_REPENTANCE = 6
+NAV_SETTINGS = 7
 _SIDEBAR_WIDTH = 188
 
 
@@ -45,6 +58,10 @@ class MainWindow(QMainWindow):
         dependency_service=None,
         scale_manager: UiScaleManager | None = None,
         recurring_service=None,
+        reminder_service=None,
+        settings_store=None,
+        weekly_review_service=None,
+        reflection_service=None,
     ):
         super().__init__()
         self._service = service
@@ -52,6 +69,16 @@ class MainWindow(QMainWindow):
         self._dependency_service = dependency_service
         self._scale_manager = scale_manager
         self._recurring_service = recurring_service
+        self._reminder_service = reminder_service
+        self._settings_store = settings_store
+        self._weekly_review_service = weekly_review_service
+        self._reflection_service = reflection_service
+        # 应用内 Toast 兜底 + 通知后端（原生 Windows 通知失败自动回退）
+        self._toast_host = ToastHost(self)
+        self._notifier = FallbackNotifier(
+            create_windows_notifier(), InAppToastNotifier(self._toast_host)
+        )
+        self._scheduler = None
         self.setWindowTitle("Aure Schedule")
         # 初始窗口随当前缩放放大；最小尺寸保持固定，避免小屏无法缩窗
         self.resize(spx(1160), spx(740))
@@ -72,6 +99,8 @@ class MainWindow(QMainWindow):
             goal_service,
             dependency_service=dependency_service,
             scale_manager=scale_manager,
+            reminder_service=reminder_service,
+            weekly_review_service=weekly_review_service,
         )
         self._overview = TaskOverviewPage(
             service,
@@ -95,15 +124,42 @@ class MainWindow(QMainWindow):
             if recurring_service is not None
             else PlaceholderPage("周期任务", scale_manager=scale_manager)
         )
-        self._stack.addWidget(self._dashboard)      # 0 首页
-        self._stack.addWidget(self._overview)        # 1 任务总览
-        self._stack.addWidget(self._calendar)        # 2 日历计划
-        self._stack.addWidget(self._recurring_page)  # 3 周期任务
-        self._stack.addWidget(self._goal_center)     # 4 目标中心
-        for name in NAV_ITEMS[5:]:
-            self._stack.addWidget(
-                PlaceholderPage(name, scale_manager=scale_manager)
+        self._settings_page = (
+            SettingsPage(settings_store, scale_manager=scale_manager)
+            if settings_store is not None
+            else PlaceholderPage("设置", scale_manager=scale_manager)
+        )
+        self._weekly_page = (
+            WeeklyReviewPage(
+                weekly_review_service,
+                service,
+                dependency_service=dependency_service,
+                recurring_service=recurring_service,
+                reflection_service=reflection_service,
+                scale_manager=scale_manager,
             )
+            if weekly_review_service is not None
+            else PlaceholderPage("周总结", scale_manager=scale_manager)
+        )
+        self._repentance_page = (
+            RepentancePage(
+                reflection_service,
+                service,
+                dependency_service=dependency_service,
+                recurring_service=recurring_service,
+                scale_manager=scale_manager,
+            )
+            if reflection_service is not None
+            else PlaceholderPage("忏悔页", scale_manager=scale_manager)
+        )
+        self._stack.addWidget(self._dashboard)        # 0 首页
+        self._stack.addWidget(self._overview)          # 1 任务总览
+        self._stack.addWidget(self._calendar)          # 2 日历计划
+        self._stack.addWidget(self._recurring_page)    # 3 周期任务
+        self._stack.addWidget(self._goal_center)       # 4 目标中心
+        self._stack.addWidget(self._weekly_page)       # 5 周总结
+        self._stack.addWidget(self._repentance_page)   # 6 忏悔页
+        self._stack.addWidget(self._settings_page)     # 7 设置
         root.addWidget(self._stack, 1)
 
         self.setCentralWidget(central)
@@ -123,14 +179,73 @@ class MainWindow(QMainWindow):
             lambda: self._nav.setCurrentRow(NAV_RECURRING)
         )
         self._overview.view_rule_requested.connect(self._on_view_rule)
+        # 日历拖动改期后刷新任务总览 / 首页（日历自身已刷新）
+        self._calendar.tasks_changed.connect(self._on_calendar_tasks_changed)
+        # 周总结 / 忏悔页（v0.9）：首页跳转与任务变化后的跨页刷新
+        self._dashboard.view_weekly_requested.connect(
+            lambda: self._nav.setCurrentRow(NAV_WEEKLY)
+        )
+        self._dashboard.view_repentance_requested.connect(
+            lambda: self._nav.setCurrentRow(NAV_REPENTANCE)
+        )
+        if weekly_review_service is not None:
+            self._weekly_page.tasks_changed.connect(
+                self._on_calendar_tasks_changed
+            )
+        if reflection_service is not None:
+            self._repentance_page.tasks_changed.connect(
+                self._on_repentance_tasks_changed
+            )
+            self._repentance_page.view_goals_requested.connect(
+                lambda: self._nav.setCurrentRow(NAV_GOALS)
+            )
+            self._repentance_page.view_rule_requested.connect(
+                self._on_view_rule
+            )
         if recurring_service is not None:
             # 周期规则变化后刷新其它页面；近期实例“前往日历”跳转
             self._recurring_page.rules_changed.connect(self._on_rules_changed)
             self._recurring_page.go_to_calendar.connect(self._on_go_to_calendar)
+        # 提醒调度器与设置页开关 / 测试提醒
+        if reminder_service is not None and settings_store is not None:
+            self._scheduler = ReminderScheduler(
+                reminder_service, self._notifier, settings_store,
+                clock=service.current_time, parent=self,
+            )
+        if isinstance(self._settings_page, SettingsPage):
+            self._settings_page.reminder_enabled_changed.connect(
+                self._on_reminder_enabled_changed
+            )
+            self._settings_page.test_reminder_requested.connect(
+                self._on_test_reminder
+            )
         self._nav.currentRowChanged.connect(self._on_nav_changed)
         self._nav.setCurrentRow(0)
         if scale_manager is not None:
             scale_manager.scale_changed.connect(self._on_scale_changed)
+
+    # ---------- 提醒生命周期 ----------
+
+    def start_reminders(self) -> None:
+        """应用显示后调用：运行一次启动检查并开始运行期调度。"""
+        if self._scheduler is not None:
+            self._scheduler.start()
+
+    def _on_reminder_enabled_changed(self, enabled: bool) -> None:
+        if self._scheduler is not None:
+            self._scheduler.set_enabled(enabled)
+
+    def _on_test_reminder(self) -> None:
+        self._notifier.send(
+            "测试提醒",
+            "这是一条 Aure Schedule 测试提醒。若你看到它，通知功能可用。",
+            severity="soon",
+        )
+
+    def closeEvent(self, event) -> None:
+        if self._scheduler is not None:
+            self._scheduler.stop()
+        super().closeEvent(event)
 
     def _build_sidebar(self) -> QFrame:
         sidebar = QFrame()
@@ -191,6 +306,17 @@ class MainWindow(QMainWindow):
         """周期规则变化后刷新受影响的其它页面（不动日历未来实例语义）。"""
         for page in (self._dashboard, self._overview, self._calendar):
             page.refresh()
+
+    def _on_calendar_tasks_changed(self) -> None:
+        """日历拖动改期后刷新任务总览与首页（日历自身已刷新）。"""
+        self._overview.refresh()
+        self._dashboard.refresh()
+
+    def _on_repentance_tasks_changed(self) -> None:
+        """忏悔页延期 / 完成后刷新首页、提醒区、任务总览与日历。"""
+        self._dashboard.refresh()
+        self._overview.refresh()
+        self._calendar.refresh()
 
     def _on_go_to_calendar(self, day) -> None:
         self._nav.setCurrentRow(NAV_CALENDAR)

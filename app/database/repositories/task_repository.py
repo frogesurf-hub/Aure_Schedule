@@ -324,6 +324,29 @@ class TaskRepository:
                 conn, task.id, task.due_date, task.due_time, now
             )
 
+    def update_plan_date(
+        self,
+        task_id: int,
+        planned_date: date,
+        is_override: bool,
+        now: datetime,
+    ) -> None:
+        """原子更新计划日期（及周期实例 override 标记），仅动这几列。
+
+        参数化 SQL，单事务；不触碰截止、状态、延期、目标、依赖等字段。
+        """
+        with self._db.transaction() as conn:
+            conn.execute(
+                "UPDATE tasks SET planned_date = ?, is_recurrence_override = ?,"
+                " updated_at = ? WHERE id = ?",
+                (
+                    planned_date.isoformat(),
+                    1 if is_override else 0,
+                    _dt_to_str(now),
+                    task_id,
+                ),
+            )
+
     def delete(self, task_id: int) -> bool:
         with self._db.transaction() as conn:
             cursor = conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
@@ -440,6 +463,66 @@ class TaskRepository:
         )
         counts = {int(row["rule_id"]): int(row["n"]) for row in rows}
         return {rule_id: counts.get(rule_id, 0) for rule_id in ids}
+
+    # ---------- v0.9 周统计范围查询 ----------
+
+    def list_completed_between(self, start: date, end: date) -> list[Task]:
+        """completed_at 落在 [start, end] 自然日内的已完成任务。"""
+        rows = self._db.query_all(
+            "SELECT * FROM tasks WHERE status = 'completed'"
+            " AND completed_at IS NOT NULL"
+            " AND completed_at >= ? AND completed_at <= ?"
+            " ORDER BY completed_at ASC, id ASC",
+            (f"{start.isoformat()} 00:00:00", f"{end.isoformat()} 23:59:59"),
+        )
+        return [_row_to_task(row) for row in rows]
+
+    def list_delay_history_between(
+        self, start: date, end: date
+    ) -> list[TaskDelayHistory]:
+        """delayed_at 落在 [start, end] 内的延期历史。"""
+        rows = self._db.query_all(
+            "SELECT * FROM task_delay_history"
+            " WHERE delayed_at >= ? AND delayed_at <= ?"
+            " ORDER BY delayed_at ASC, id ASC",
+            (f"{start.isoformat()} 00:00:00", f"{end.isoformat()} 23:59:59"),
+        )
+        return [_row_to_delay_history(row) for row in rows]
+
+    def list_overdue_events_detected_between(
+        self, start: date, end: date
+    ) -> list[TaskOverdueEvent]:
+        rows = self._db.query_all(
+            "SELECT * FROM task_overdue_events"
+            " WHERE detected_at >= ? AND detected_at <= ?"
+            " ORDER BY detected_at ASC, id ASC",
+            (f"{start.isoformat()} 00:00:00", f"{end.isoformat()} 23:59:59"),
+        )
+        return [_row_to_overdue_event(row) for row in rows]
+
+    def list_overdue_events_resolved_between(
+        self, start: date, end: date
+    ) -> list[TaskOverdueEvent]:
+        rows = self._db.query_all(
+            "SELECT * FROM task_overdue_events"
+            " WHERE resolved_at IS NOT NULL"
+            " AND resolved_at >= ? AND resolved_at <= ?"
+            " ORDER BY resolved_at ASC, id ASC",
+            (f"{start.isoformat()} 00:00:00", f"{end.isoformat()} 23:59:59"),
+        )
+        return [_row_to_overdue_event(row) for row in rows]
+
+    def list_recurrence_instances_between(
+        self, start: date, end: date
+    ) -> list[Task]:
+        """发生日期落在 [start, end] 内的周期实例。"""
+        rows = self._db.query_all(
+            "SELECT * FROM tasks WHERE recurrence_rule_id IS NOT NULL"
+            " AND recurrence_occurrence_date BETWEEN ? AND ?"
+            " ORDER BY recurrence_occurrence_date ASC, id ASC",
+            (start.isoformat(), end.isoformat()),
+        )
+        return [_row_to_task(row) for row in rows]
 
     def list_delay_history(self, task_id: int) -> list[TaskDelayHistory]:
         rows = self._db.query_all(

@@ -20,6 +20,8 @@ UI_SCALE_MAX = 160
 UI_SCALE_STEP = 5
 
 _UI_SCALE_KEY = "ui_scale_percent"
+_REMINDER_ENABLED_KEY = "reminder_enabled"
+REMINDER_ENABLED_DEFAULT = True
 
 
 def parse_ui_scale(value) -> int | None:
@@ -85,5 +87,16 @@ class SettingsStore:
         value = clamp_ui_scale(percent)
         data = self._load()
         data[_UI_SCALE_KEY] = value
+        self._save(data)
+        return value
+
+    def get_reminder_enabled(self) -> bool:
+        value = self._load().get(_REMINDER_ENABLED_KEY, REMINDER_ENABLED_DEFAULT)
+        return bool(value) if isinstance(value, bool) else REMINDER_ENABLED_DEFAULT
+
+    def set_reminder_enabled(self, enabled: bool) -> bool:
+        value = bool(enabled)
+        data = self._load()
+        data[_REMINDER_ENABLED_KEY] = value
         self._save(data)
         return value

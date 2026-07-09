@@ -9,7 +9,13 @@ from __future__ import annotations
 from datetime import date, datetime
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout
+from PySide6.QtWidgets import (
+    QApplication,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QVBoxLayout,
+)
 
 from app.models.goal import Goal
 from app.models.task import (
@@ -21,6 +27,10 @@ from app.models.task import (
 )
 from app.models.task_dependency import TaskDependencySummary
 from app.ui.scaling import spx
+from app.ui.widgets.calendar_day_cell import (
+    encode_plan_task,
+    start_plan_task_drag,
+)
 from app.utils.dates import format_plan_text
 
 _STATUS_PREFIX = {
@@ -60,7 +70,11 @@ def _goal_text(goals: list[Goal]) -> str | None:
 
 
 class CalendarTaskItem(QFrame):
-    """可点击进入编辑的任务条目。"""
+    """可点击进入编辑的任务条目。
+
+    drag_payload 非空时（单日面板“计划任务”区的未完成条目）可作为
+    拖拽源，复用月格相同的 MIME 与业务逻辑；轻点仍打开编辑。
+    """
 
     clicked = Signal(int)
 
@@ -73,10 +87,13 @@ class CalendarTaskItem(QFrame):
         goals: list[Goal] | None = None,
         dependency_summary: TaskDependencySummary | None = None,
         recurrence_label: str | None = None,
+        drag_payload: dict | None = None,
         parent=None,
     ):
         super().__init__(parent)
         self._task_id = task.id
+        self._drag_payload = drag_payload
+        self._press_pos = None
         view = task.view_status(now)
         self.setObjectName("calendarTaskItem")
         self.setProperty("taskState", _STATE_NAMES[view])
@@ -85,7 +102,12 @@ class CalendarTaskItem(QFrame):
             self.setProperty("importanceLevel", str(task.importance))
         else:
             self.setProperty("importanceLevel", "0")
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        # 可拖条目给“抓手”光标；其余保持点击手型
+        self.setCursor(
+            Qt.CursorShape.OpenHandCursor
+            if drag_payload is not None
+            else Qt.CursorShape.PointingHandCursor
+        )
 
         box = QVBoxLayout(self)
         box.setContentsMargins(spx(8), spx(6), spx(6), spx(6))
@@ -166,7 +188,45 @@ class CalendarTaskItem(QFrame):
         meta.addStretch(1)
         box.addLayout(meta)
 
+    @property
+    def is_draggable(self) -> bool:
+        return self._drag_payload is not None
+
+    def make_mime(self):
+        """构造拖拽 MIME（复用月格逻辑）；不可拖时返回 None。"""
+        if self._drag_payload is None:
+            return None
+        return encode_plan_task(self._drag_payload)
+
+    def mousePressEvent(self, event) -> None:
+        # 抓住鼠标以追踪移动，判断是点击还是拖拽
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._press_pos = event.position().toPoint()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:
+        if (
+            self._drag_payload is not None
+            and self._press_pos is not None
+            and event.buttons() & Qt.MouseButton.LeftButton
+        ):
+            moved = (
+                event.position().toPoint() - self._press_pos
+            ).manhattanLength()
+            if moved >= QApplication.startDragDistance():
+                self._press_pos = None  # 进入拖拽，release 不再当点击
+                start_plan_task_drag(self, self._drag_payload)
+                return
+        super().mouseMoveEvent(event)
+
     def mouseReleaseEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
-            self.clicked.emit(self._task_id)
+            was_click = self._press_pos is not None
+            self._press_pos = None
+            if was_click:
+                self.clicked.emit(self._task_id)
+            event.accept()
+            return
         super().mouseReleaseEvent(event)

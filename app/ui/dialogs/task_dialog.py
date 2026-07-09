@@ -58,11 +58,13 @@ class TaskDialog(QDialog):
         dependency_service: TaskDependencyService | None = None,
         default_planned_date=None,
         recurring_service=None,
+        reflection_service=None,
     ):
         super().__init__(parent)
         self._service = service
         self._dependency_service = dependency_service
         self._recurring_service = recurring_service
+        self._reflection_service = reflection_service
         self._task = task
         self.setWindowTitle("编辑任务" if task else "新建任务")
         self.setModal(True)
@@ -74,6 +76,7 @@ class TaskDialog(QDialog):
         if task is not None:
             self._load_task(task)
             self._load_history(task)
+            self._add_reflection_summary(task)
         elif default_planned_date is not None:
             self._planned_date_check.setChecked(True)
             self._planned_date_edit.setDate(
@@ -231,6 +234,7 @@ class TaskDialog(QDialog):
         history_form.addRow("当前截止时间", self._current_time)
         history_form.addRow("延期次数", self._delay_count)
         history_form.addRow("延期历史", self._history_text)
+        self._history_form = history_form
         self._history_group.setVisible(self._task is not None)
         layout.addWidget(self._history_group)
         layout.addStretch(1)
@@ -473,6 +477,48 @@ class TaskDialog(QDialog):
                 f"  ·  {item.delayed_at:%Y-%m-%d %H:%M}"
             )
         self._history_text.setPlainText("\n".join(lines))
+
+    def _add_reflection_summary(self, task: Task) -> None:
+        """任务已有复盘记录时，在历史信息中给出条数与查看入口（v0.9）。"""
+        if self._reflection_service is None:
+            return
+        reflections = self._reflection_service.list_reflections(task.id)
+        if not reflections:
+            return
+        row = QHBoxLayout()
+        count_label = QLabel(f"{len(reflections)} 条")
+        self._reflection_count_label = count_label
+        view_btn = QPushButton("查看复盘")
+        view_btn.clicked.connect(lambda: self._show_reflections(task.id))
+        row.addWidget(count_label)
+        row.addWidget(view_btn)
+        row.addStretch(1)
+        self._history_form.addRow("复盘记录", row)
+
+    def _show_reflections(self, task_id: int) -> None:
+        from app.models.task_reflection import format_reflection_lines
+
+        viewer = QDialog(self)
+        viewer.setWindowTitle("复盘记录")
+        viewer.setModal(True)
+        viewer.setMinimumSize(spx(420), spx(320))
+        box = QVBoxLayout(viewer)
+        box.setContentsMargins(20, 16, 20, 16)
+        text = QTextEdit()
+        text.setReadOnly(True)
+        text.setPlainText(
+            format_reflection_lines(
+                self._reflection_service.list_reflections(task_id)
+            )
+        )
+        box.addWidget(text, 1)
+        close_btn = QPushButton("关闭")
+        close_btn.clicked.connect(viewer.accept)
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        buttons.addWidget(close_btn)
+        box.addLayout(buttons)
+        viewer.exec()
 
     def _confirm_plan_warning(self, message: str) -> bool:
         """计划晚于截止的轻量确认；返回 True 表示仍要保存。"""

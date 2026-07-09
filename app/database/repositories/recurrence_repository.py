@@ -225,3 +225,13 @@ class RecurrenceRuleRepository:
             (rule_id,),
         )
         return {date.fromisoformat(row["d"]) for row in rows}
+
+    def count_skips_between(self, start: date, end: date) -> int:
+        """occurrence_date 落在 [start, end] 内的跳过例外数（周统计用）。"""
+        row = self._db.query_one(
+            "SELECT COUNT(*) AS n FROM recurrence_exceptions"
+            " WHERE exception_type = 'skip'"
+            " AND occurrence_date BETWEEN ? AND ?",
+            (start.isoformat(), end.isoformat()),
+        )
+        return int(row["n"]) if row is not None else 0
