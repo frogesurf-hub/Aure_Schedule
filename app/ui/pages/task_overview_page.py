@@ -111,6 +111,8 @@ class TaskOverviewPage(QWidget):
     # 请求切换到“周期任务”页面（可带 rule_id 定位到具体规则；-1 表示不定位）
     manage_recurring_requested = Signal()
     view_rule_requested = Signal(int)
+    # 批量删除后通知主窗口刷新其他页面（v1.0.1）
+    tasks_changed = Signal()
 
     def __init__(
         self,
@@ -129,6 +131,9 @@ class TaskOverviewPage(QWidget):
         self._task_goals: dict[int, list[Goal]] = {}
         self._recurrence_labels: dict[int, str] = {}
         self._dependency_summaries: dict[int, TaskDependencySummary] = {}
+        # 批量选择：按 task_id 记录，筛选 / 排序 / 刷新后不串行
+        self._checked_ids: set[int] = set()
+        self._refreshing = False
         self._display_now = service.current_time()
         self._descending = DEFAULT_SORT_DESCENDING[TaskSortKey.DUE_DATE]
         self._build_ui()
@@ -232,6 +237,20 @@ class TaskOverviewPage(QWidget):
 
         actions = QHBoxLayout()
         actions.setSpacing(7)
+        # 批量选择操作区（v1.0.1）：行首复选框 + 全选 / 清空 / 批量删除
+        self._selected_count_label = QLabel("已选择 0 项")
+        self._selected_count_label.setObjectName("faintLabel")
+        actions.addWidget(self._selected_count_label)
+        self._select_all_btn = QPushButton("全选当前可见")
+        self._select_all_btn.clicked.connect(self._on_select_all_visible)
+        actions.addWidget(self._select_all_btn)
+        self._clear_selection_btn = QPushButton("清空选择")
+        self._clear_selection_btn.clicked.connect(self._on_clear_selection)
+        actions.addWidget(self._clear_selection_btn)
+        self._bulk_delete_btn = QPushButton("批量删除")
+        self._bulk_delete_btn.setProperty("buttonStyle", "danger")
+        self._bulk_delete_btn.clicked.connect(self._on_bulk_delete)
+        actions.addWidget(self._bulk_delete_btn)
         actions.addStretch(1)
 
         self._edit_btn = QPushButton("编辑")
@@ -277,6 +296,7 @@ class TaskOverviewPage(QWidget):
         header_view.setSectionResizeMode(3, QHeaderView.ResizeMode.Interactive)
         self.apply_ui_scale()
         self._table.itemSelectionChanged.connect(self._update_buttons)
+        self._table.itemChanged.connect(self._on_item_changed)
         self._table.doubleClicked.connect(lambda _index: self._on_edit())
 
         empty_widget = QWidget()
@@ -339,6 +359,8 @@ class TaskOverviewPage(QWidget):
             return
         self._display_now = now
         self._row_tasks = tasks
+        # 刷新后：仍可见的任务保持选择，已消失（删除或被筛掉）的自动移除
+        self._checked_ids &= {task.id for task in tasks}
         self._table.clearSelection()
         self._task_goals = self._service.get_linked_goals_for_tasks(
             task.id for task in tasks
@@ -353,12 +375,17 @@ class TaskOverviewPage(QWidget):
             )
             if self._dependency_service is not None else {}
         )
-        self._table.setRowCount(len(tasks))
-        for row, task in enumerate(tasks):
-            self._fill_row(row, task, now)
+        self._refreshing = True
+        try:
+            self._table.setRowCount(len(tasks))
+            for row, task in enumerate(tasks):
+                self._fill_row(row, task, now)
+        finally:
+            self._refreshing = False
         self._count_label.setText(f"共 {len(tasks)} 项")
         self._stack.setCurrentIndex(0 if tasks else 1)
         self._update_buttons()
+        self._update_bulk_ui()
 
     def _fill_row(self, row: int, task: Task, now: datetime) -> None:
         view_status = task.view_status(now)
@@ -409,6 +436,16 @@ class TaskOverviewPage(QWidget):
         for col, text in enumerate(values):
             item = QTableWidgetItem(text)
             item.setFlags(Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled)
+            if col == 0:
+                # 行首复选框：批量选择按 task_id 记录，不随行号错位
+                item.setFlags(
+                    item.flags() | Qt.ItemFlag.ItemIsUserCheckable
+                )
+                item.setCheckState(
+                    Qt.CheckState.Checked
+                    if task.id in self._checked_ids
+                    else Qt.CheckState.Unchecked
+                )
             if col == 2:
                 item.setToolTip(_goal_tooltip(self._task_goals.get(task.id, [])))
             if view_status is TaskViewStatus.COMPLETED:
@@ -535,6 +572,125 @@ class TaskOverviewPage(QWidget):
         dialog = PostponeDialog(self._service, task, self)
         if dialog.exec() == PostponeDialog.DialogCode.Accepted:
             self.refresh()
+
+    # ---------- 批量选择与批量删除（v1.0.1） ----------
+
+    def _on_item_changed(self, item) -> None:
+        if self._refreshing or item.column() != 0:
+            return
+        row = item.row()
+        if not (0 <= row < len(self._row_tasks)):
+            return
+        task_id = self._row_tasks[row].id
+        if item.checkState() == Qt.CheckState.Checked:
+            self._checked_ids.add(task_id)
+        else:
+            self._checked_ids.discard(task_id)
+        self._update_bulk_ui()
+
+    def _set_all_checks(self, checked: bool) -> None:
+        """批量改写复选框状态（guard 住 itemChanged，避免逐行触发）。"""
+        self._refreshing = True
+        try:
+            state = (
+                Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
+            )
+            for row in range(self._table.rowCount()):
+                item = self._table.item(row, 0)
+                if item is not None:
+                    item.setCheckState(state)
+        finally:
+            self._refreshing = False
+
+    def _on_select_all_visible(self) -> None:
+        """全选当前可见任务：只选当前筛选结果，不选隐藏任务。"""
+        self._checked_ids = {task.id for task in self._row_tasks}
+        self._set_all_checks(True)
+        self._update_bulk_ui()
+
+    def _on_clear_selection(self) -> None:
+        self._checked_ids.clear()
+        self._set_all_checks(False)
+        self._update_bulk_ui()
+
+    def selected_task_ids(self) -> list[int]:
+        """当前选择的任务 ID（按当前可见顺序）。"""
+        return [
+            task.id for task in self._row_tasks
+            if task.id in self._checked_ids
+        ]
+
+    def _update_bulk_ui(self) -> None:
+        count = len(self._checked_ids)
+        self._selected_count_label.setText(f"已选择 {count} 项")
+        self._bulk_delete_btn.setEnabled(count > 0)
+        self._clear_selection_btn.setEnabled(count > 0)
+        self._select_all_btn.setEnabled(bool(self._row_tasks))
+
+    def _confirm_bulk_delete(self, preview) -> bool:
+        """批量删除强确认；返回 True 表示确认删除。"""
+        lines = [
+            f"你将删除 {preview.total} 个任务。",
+            "",
+            "其中：",
+            f"普通任务：{preview.regular_count}",
+            f"周期实例：{preview.recurring_count}",
+            f"未完成：{preview.pending_count}",
+            f"已完成：{preview.completed_count}",
+            f"逾期：{preview.overdue_count}",
+            f"有关联目标：{preview.goal_linked_count}",
+            f"有依赖关系：{preview.dependency_count}",
+            "",
+            "周期实例会被视为“跳过本次”，不会删除周期规则。",
+            "",
+            "此操作无法直接撤销。建议删除前先确认已经备份。",
+        ]
+        if preview.total >= 10:
+            lines.append("选中任务较多，强烈建议先在设置页创建备份。")
+        box = QMessageBox(self)
+        box.setWindowTitle("批量删除")
+        box.setText("\n".join(lines))
+        delete_btn = box.addButton(
+            "确认删除", QMessageBox.ButtonRole.DestructiveRole
+        )
+        cancel_btn = box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(cancel_btn)   # 默认焦点不落在“确认删除”
+        box.exec()
+        return box.clickedButton() is delete_btn
+
+    def _on_bulk_delete(self) -> None:
+        ids = self.selected_task_ids()
+        if not ids:
+            return
+        try:
+            preview = self._service.preview_bulk_delete(
+                ids, dependency_service=self._dependency_service
+            )
+        except (TaskServiceError, DatabaseError) as exc:
+            QMessageBox.warning(self, "无法删除", str(exc))
+            return
+        if preview.total == 0:
+            self.refresh()   # 全部已不存在：只刷新
+            return
+        if not self._confirm_bulk_delete(preview):
+            return           # 取消：不删除任何任务
+        result = self._service.bulk_delete_tasks(
+            preview.deletable_ids,
+            recurring_service=self._recurring_service,
+        )
+        self._checked_ids.clear()
+        self.refresh()
+        self.tasks_changed.emit()   # 首页 / 日历 / 周期 / 周总结 / 忏悔页刷新
+        if result.failed:
+            detail = "\n".join(result.errors[:5])
+            if result.failed > 5:
+                detail += f"\n……另有 {result.failed - 5} 项失败"
+            QMessageBox.warning(
+                self,
+                "部分删除失败",
+                f"成功删除 {result.deleted} 项，失败 {result.failed} 项。\n\n"
+                f"{detail}",
+            )
 
     def _confirm_skip_occurrence(self, task: Task) -> bool:
         """周期实例的“跳过本次”确认；返回 True 表示确认跳过。"""
