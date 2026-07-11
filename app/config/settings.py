@@ -27,6 +27,10 @@ _AUTO_BACKUP_ENABLED_KEY = "auto_backup_enabled"
 AUTO_BACKUP_ENABLED_DEFAULT = True
 _LAST_AUTO_BACKUP_KEY = "last_auto_backup_at"
 _ONBOARDING_COMPLETED_KEY = "onboarding_completed"
+# v1.1：系统托盘
+_CLOSE_TO_TRAY_KEY = "close_to_tray_enabled"
+CLOSE_TO_TRAY_DEFAULT = True
+_TRAY_HINT_SHOWN_KEY = "tray_close_hint_shown"
 
 
 def parse_ui_scale(value) -> int | None:
@@ -129,6 +133,30 @@ class SettingsStore:
         data = self._load()
         data[_LAST_AUTO_BACKUP_KEY] = str(timestamp)
         self._save(data)
+
+    # ---------- v1.1：系统托盘 ----------
+
+    def get_close_to_tray_enabled(self) -> bool:
+        value = self._load().get(_CLOSE_TO_TRAY_KEY, CLOSE_TO_TRAY_DEFAULT)
+        return value if isinstance(value, bool) else CLOSE_TO_TRAY_DEFAULT
+
+    def set_close_to_tray_enabled(self, enabled: bool) -> bool:
+        value = bool(enabled)
+        data = self._load()
+        data[_CLOSE_TO_TRAY_KEY] = value
+        self._save(data)
+        return value
+
+    def get_tray_close_hint_shown(self) -> bool:
+        value = self._load().get(_TRAY_HINT_SHOWN_KEY, False)
+        return value if isinstance(value, bool) else False
+
+    def set_tray_close_hint_shown(self, shown: bool) -> bool:
+        value = bool(shown)
+        data = self._load()
+        data[_TRAY_HINT_SHOWN_KEY] = value
+        self._save(data)
+        return value
 
     # ---------- v1.0：首次启动引导 ----------
 

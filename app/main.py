@@ -146,6 +146,14 @@ def main() -> int:
             db.close()
         return 1
 
+    # v1.1：托盘可用时，隐藏最后一个窗口不再自动退出；
+    # 真正退出统一走 closeEvent 的 force_quit 分支 / app.quit()。
+    if window.tray_available:
+        app.setQuitOnLastWindowClosed(False)
+        logger.info("系统托盘可用，关闭窗口将最小化到托盘（若设置启用）")
+    else:
+        logger.info("系统托盘不可用，关闭窗口将直接退出")
+
     window.show()
     # 自动备份：距上次超过 24 小时才触发；失败绝不阻止启动。
     # 放在引导之前执行，不依赖任何用户交互。

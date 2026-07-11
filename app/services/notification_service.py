@@ -1,11 +1,13 @@
-"""通知服务（v0.8）：通知抽象 + 原生 Windows 通知 + 应用内 Toast 兜底。
+"""通知服务（v0.8，v1.1 修正降级顺序）。
 
 提醒引擎只产出批次并调用 Notifier.send，不关心具体通知后端。
-原生通知不可用 / 失败时自动回退到应用内 Toast，绝不让提醒流程崩溃。
+降级顺序：原生 Windows 通知 → 系统托盘气泡 → 应用内 Toast
+（仅主窗口可见时）→ 全部不可用只记 warning。绝不让提醒流程崩溃。
 """
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from app.utils.logger import get_logger
@@ -65,29 +67,70 @@ class WindowsNotifier(Notifier):
 
 
 def create_windows_notifier() -> Notifier | None:
-    """尝试创建原生通知器；不可用时返回 None（改用应用内 Toast）。"""
+    """尝试创建原生通知器；不可用时返回 None。"""
     try:
         return WindowsNotifier()
-    except Exception:
-        logger.info("原生 Windows 通知不可用，将使用应用内 Toast 兜底")
+    except Exception as exc:
+        logger.info(
+            "原生 Windows 通知后端不可用（%s: %s），"
+            "将回退到托盘气泡 / 应用内 Toast",
+            type(exc).__name__, exc,
+        )
         return None
 
 
 class FallbackNotifier(Notifier):
-    """优先原生通知，失败自动回退应用内 Toast；始终不抛出。"""
+    """多级降级通知器；始终不抛出。
 
-    def __init__(self, primary: Notifier | None, fallback: Notifier):
+    顺序（v1.1 修正）：
+    1. 原生 Windows 通知；
+    2. 失败/不可用时，托盘气泡（tray_send 回调，返回是否已显示）；
+    3. 仅当主窗口可见（window_visible 回调）时，应用内 Toast；
+    4. 全部不可用只记 warning，不静默丢失也不崩溃。
+
+    不注入 tray_send / window_visible 时退化为 v0.8 两级行为
+    （原生 → 无条件应用内 Toast）。
+    """
+
+    def __init__(
+        self,
+        primary: Notifier | None,
+        fallback: Notifier | None,
+        tray_send: Callable[[str, str], bool] | None = None,
+        window_visible: Callable[[], bool] | None = None,
+    ):
         self._primary = primary
         self._fallback = fallback
+        self._tray_send = tray_send
+        self._window_visible = window_visible
 
     def send(self, title, body, severity="soon", payload=None) -> None:
         if self._primary is not None:
             try:
                 self._primary.send(title, body, severity, payload)
                 return
+            except Exception as exc:
+                logger.warning(
+                    "原生通知发送失败（%s: %s），尝试后备通知渠道",
+                    type(exc).__name__, exc,
+                )
+        if self._tray_send is not None:
+            try:
+                if self._tray_send(title, body):
+                    return
             except Exception:
-                logger.exception("原生通知失败，回退到应用内 Toast")
-        self._fallback.send(title, body, severity, payload)
+                logger.exception("托盘气泡通知失败，继续尝试应用内 Toast")
+        if self._fallback is not None and (
+            self._window_visible is None or self._window_visible()
+        ):
+            try:
+                self._fallback.send(title, body, severity, payload)
+                return
+            except Exception:
+                logger.exception("应用内 Toast 发送失败")
+        logger.warning(
+            "通知未能送达用户（原生 / 托盘不可用且主窗口隐藏）：%s", title
+        )
 
 
 def notify_batch(notifier: Notifier, batch) -> None:
