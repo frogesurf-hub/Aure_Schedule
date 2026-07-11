@@ -66,7 +66,7 @@ def test_manual_backup_contains_expected_files(backups, service):
         assert not any("cache" in n.lower() for n in names)
         metadata = json.loads(bundle.read("metadata.json"))
     assert metadata["app_name"] == "Aure Schedule"
-    assert metadata["app_version"] == __version__ == "1.1.1"
+    assert metadata["app_version"] == __version__ == "1.2.0"
     assert metadata["database_schema_version"] == 9
     assert "database" in metadata["contains"]
     assert "settings" in metadata["contains"]
@@ -104,7 +104,7 @@ def test_list_backups_sorted_and_limited(backups, clock_box):
     stamps = [info.created_at for info in infos]
     assert stamps == sorted(stamps, reverse=True)   # 最新在前
     assert stamps[0] == NOW + timedelta(minutes=5)
-    assert all(info.app_version == "1.1.1" for info in infos)
+    assert all(info.app_version == "1.2.0" for info in infos)
     assert all(info.size_bytes > 0 for info in infos)
 
 

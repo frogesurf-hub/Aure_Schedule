@@ -1,7 +1,8 @@
 """主窗口：左侧“皮革书脊”导航 + 右侧纸面页面栈。"""
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QByteArray, Qt
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -24,6 +25,7 @@ from app.services.notification_service import (
 from app.services.reminder_scheduler import ReminderScheduler
 from app.services.task_service import TaskService
 from app.services.reminder_center_service import ReminderCenterService
+from app.ui import animations
 from app.ui.pages.calendar_planning_page import CalendarPlanningPage
 from app.ui.pages.dashboard_page import DashboardPage
 from app.ui.pages.goal_center_page import GoalCenterPage
@@ -136,6 +138,7 @@ class MainWindow(QMainWindow):
             dependency_service=dependency_service,
             scale_manager=scale_manager,
             recurring_service=recurring_service,
+            settings_store=settings_store,
         )
         self._goal_center = GoalCenterPage(
             goal_service, scale_manager=scale_manager
@@ -145,6 +148,7 @@ class MainWindow(QMainWindow):
             dependency_service=dependency_service,
             scale_manager=scale_manager,
             recurring_service=recurring_service,
+            settings_store=settings_store,
         )
         self._recurring_page = (
             RecurringTasksPage(
@@ -193,6 +197,7 @@ class MainWindow(QMainWindow):
             dependency_service=dependency_service,
             recurring_service=recurring_service,
             scale_manager=scale_manager,
+            settings_store=settings_store,
         )
         self._stack.addWidget(self._dashboard)        # 0 首页
         self._stack.addWidget(self._reminder_center)  # 1 提醒中心
@@ -288,9 +293,124 @@ class MainWindow(QMainWindow):
                 self.show_onboarding
             )
         self._nav.currentRowChanged.connect(self._on_nav_changed)
-        self._nav.setCurrentRow(0)
+        # v1.2：恢复上次页面；动效偏好；全局快捷键
+        animations.set_reduce_motion(
+            settings_store.get_reduce_motion()
+            if settings_store is not None else False
+        )
+        if isinstance(self._settings_page, SettingsPage):
+            self._settings_page.reduce_motion_changed.connect(
+                animations.set_reduce_motion
+            )
+        initial_row = 0
+        if settings_store is not None:
+            saved_row = settings_store.get_ui_state("last_page_id")
+            if isinstance(saved_row, int) and 0 <= saved_row < len(NAV_ITEMS):
+                initial_row = saved_row
+        self._nav.setCurrentRow(initial_row)
+        self._install_shortcuts()
+        self._update_reminder_badge()
         if scale_manager is not None:
             scale_manager.scale_changed.connect(self._on_scale_changed)
+
+    # ---------- v1.2：快捷键 / 徽章 / 窗口状态 ----------
+
+    def _install_shortcuts(self) -> None:
+        """全局快捷键：数量克制，全部写入 README。"""
+        QShortcut(QKeySequence("Ctrl+N"), self,
+                  activated=self._shortcut_new_task)
+        QShortcut(QKeySequence("Ctrl+Shift+N"), self,
+                  activated=self._shortcut_new_rule)
+        QShortcut(QKeySequence("Ctrl+R"), self,
+                  activated=self._shortcut_refresh_page)
+        QShortcut(QKeySequence("Ctrl+,"), self,
+                  activated=lambda: self._nav.setCurrentRow(NAV_SETTINGS))
+
+    def _shortcut_new_task(self) -> None:
+        self._nav.setCurrentRow(NAV_OVERVIEW)
+        create = getattr(self._overview, "_on_create", None)
+        if callable(create):
+            create()
+
+    def _shortcut_new_rule(self) -> None:
+        self._nav.setCurrentRow(NAV_RECURRING)
+        create = getattr(self._recurring_page, "_on_create", None)
+        if callable(create):
+            create()
+
+    def _shortcut_refresh_page(self) -> None:
+        page = self._stack.currentWidget()
+        refresh = getattr(page, "refresh", None)
+        if callable(refresh):
+            refresh()
+        self._update_reminder_badge()
+
+    def _update_reminder_badge(self) -> None:
+        """左侧“提醒中心”导航项的低调数量徽章（无动画、失败静默）。"""
+        if self._reminder_service is None:
+            return
+        try:
+            _items, total = self._reminder_service.attention_items()
+            item = self._nav.item(NAV_REMINDER)
+            if item is not None:
+                item.setText(
+                    f"提醒中心 ·{total}" if total else "提醒中心"
+                )
+        except Exception:
+            logger.exception("提醒中心徽章更新失败（忽略）")
+
+    def restore_window_state(self) -> None:
+        """启动时恢复窗口几何与最大化状态；越界自动纠正到当前屏幕。"""
+        if self._settings_store is None:
+            return
+        geometry = self._settings_store.get_ui_state("window_geometry")
+        if isinstance(geometry, str) and geometry:
+            try:
+                self.restoreGeometry(
+                    QByteArray.fromBase64(geometry.encode("ascii"))
+                )
+            except Exception:
+                logger.warning("窗口几何恢复失败，使用默认尺寸")
+        self._ensure_on_screen()
+        if self._settings_store.get_ui_state("window_maximized") is True:
+            self.setWindowState(
+                self.windowState() | Qt.WindowState.WindowMaximized
+            )
+
+    def _ensure_on_screen(self) -> None:
+        """多显示器断开等导致窗口落在屏幕外时，移回主屏中央。"""
+        screens = QApplication.screens()
+        frame = self.frameGeometry()
+        if any(
+            screen.availableGeometry().intersects(frame)
+            for screen in screens
+        ):
+            return
+        primary = QApplication.primaryScreen()
+        if primary is None:
+            return
+        available = primary.availableGeometry()
+        self.move(
+            available.center().x() - self.width() // 2,
+            available.center().y() - self.height() // 2,
+        )
+        logger.info("窗口位置越界，已纠正到主屏")
+
+    def _save_window_state(self) -> None:
+        """保存窗口与页面状态；失败绝不阻止关闭 / 退出。"""
+        if self._settings_store is None:
+            return
+        try:
+            geometry = bytes(self.saveGeometry().toBase64()).decode("ascii")
+            self._settings_store.set_ui_state("window_geometry", geometry)
+            self._settings_store.set_ui_state(
+                "window_maximized", self.isMaximized()
+            )
+            self._settings_store.set_ui_state(
+                "last_page_id", self._nav.currentRow()
+            )
+        except Exception:
+            logger.exception("窗口状态保存失败（不影响退出）")
 
     # ---------- 提醒生命周期 ----------
 
@@ -298,6 +418,7 @@ class MainWindow(QMainWindow):
         """应用显示后调用：运行一次启动检查并开始运行期调度。"""
         if self._scheduler is not None:
             self._scheduler.start()
+        self._update_reminder_badge()
 
     def _on_reminder_enabled_changed(self, enabled: bool) -> None:
         if self._scheduler is not None:
@@ -396,6 +517,8 @@ class MainWindow(QMainWindow):
         self.close()
 
     def closeEvent(self, event) -> None:
+        # v1.2：无论隐藏到托盘还是真正退出，都先保存窗口与页面状态
+        self._save_window_state()
         if not self._force_quit and self._should_close_to_tray():
             event.ignore()
             self.hide()
@@ -459,6 +582,10 @@ class MainWindow(QMainWindow):
         refresh = getattr(page, "refresh", None)
         if callable(refresh):
             refresh()
+        # v1.2：轻微淡入帮助理解页面变化；reduce_motion 时直接显示。
+        # 内容立即可交互（只动透明度），快速连续切换会停掉旧动画。
+        animations.page_fade_in(page)
+        self._update_reminder_badge()
 
     def _on_view_rule(self, rule_id: int) -> None:
         """从任务实例“查看所属规则”：切到周期任务页并选中该规则。"""
@@ -508,6 +635,7 @@ class MainWindow(QMainWindow):
             refresh = getattr(page, "refresh", None)
             if callable(refresh):
                 refresh()
+        self._update_reminder_badge()
 
     def refresh_all_pages(self) -> None:
         """恢复备份等全局数据变化后，刷新全部页面。"""

@@ -31,6 +31,21 @@ _ONBOARDING_COMPLETED_KEY = "onboarding_completed"
 _CLOSE_TO_TRAY_KEY = "close_to_tray_enabled"
 CLOSE_TO_TRAY_DEFAULT = True
 _TRAY_HINT_SHOWN_KEY = "tray_close_hint_shown"
+# v1.2：动效与工作状态记忆
+_REDUCE_MOTION_KEY = "reduce_motion"
+REDUCE_MOTION_DEFAULT = False
+_UI_STATE_KEY = "ui_state"
+UI_STATE_KEYS: tuple[str, ...] = (
+    "window_geometry",           # 窗口几何（base64 文本）
+    "window_maximized",          # 是否最大化
+    "last_page_id",              # 上次页面（导航行号）
+    "task_overview_filters",     # 总览筛选（状态/来源等）
+    "task_overview_sort",        # 总览排序
+    "task_table_column_widths",  # 总览列宽
+    "calendar_visible_month",    # 日历当前月 "YYYY-MM"
+    "calendar_selected_date",    # 日历选中日期 ISO
+    "reminder_center_category",  # 提醒中心上次分类
+)
 
 
 def parse_ui_scale(value) -> int | None:
@@ -170,3 +185,43 @@ class SettingsStore:
         data[_ONBOARDING_COMPLETED_KEY] = value
         self._save(data)
         return value
+
+    # ---------- v1.2：动效与工作状态记忆 ----------
+
+    def get_reduce_motion(self) -> bool:
+        value = self._load().get(_REDUCE_MOTION_KEY, REDUCE_MOTION_DEFAULT)
+        return value if isinstance(value, bool) else REDUCE_MOTION_DEFAULT
+
+    def set_reduce_motion(self, enabled: bool) -> bool:
+        value = bool(enabled)
+        data = self._load()
+        data[_REDUCE_MOTION_KEY] = value
+        self._save(data)
+        return value
+
+    def get_ui_state(self, key: str, default=None):
+        """读取一项工作状态（窗口 / 筛选 / 列宽等）；损坏时回退默认。
+
+        只接受 UI_STATE_KEYS 中登记过的键，防止状态字典无序膨胀。
+        """
+        if key not in UI_STATE_KEYS:
+            return default
+        state = self._load().get(_UI_STATE_KEY)
+        if not isinstance(state, dict):
+            return default
+        return state.get(key, default)
+
+    def set_ui_state(self, key: str, value) -> None:
+        """写入一项工作状态；值必须可 JSON 序列化。
+
+        保存失败只记日志（_save 内部处理），绝不阻塞界面或退出。
+        """
+        if key not in UI_STATE_KEYS:
+            return
+        data = self._load()
+        state = data.get(_UI_STATE_KEY)
+        if not isinstance(state, dict):
+            state = {}
+        state[key] = value
+        data[_UI_STATE_KEY] = state
+        self._save(data)

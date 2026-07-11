@@ -100,6 +100,7 @@ class ReminderCenterPage(QWidget):
         dependency_service=None,
         recurring_service=None,
         scale_manager: UiScaleManager | None = None,
+        settings_store=None,
     ):
         super().__init__(parent)
         self._center = center_service
@@ -107,7 +108,13 @@ class ReminderCenterPage(QWidget):
         self._dependency_service = dependency_service
         self._recurring_service = recurring_service
         self._scale_manager = scale_manager
-        self._category = ReminderCategory.ALL
+        self._settings = settings_store
+        # v1.2：记住上次分类（损坏 / 未知值回退全部关注）
+        saved = (
+            settings_store.get_ui_state("reminder_center_category")
+            if settings_store is not None else None
+        )
+        self._category = normalize_category(saved)
         self._snapshot = None
         self._task_goals: dict[int, list[Goal]] = {}
         self._dep_summaries: dict = {}
@@ -210,6 +217,10 @@ class ReminderCenterPage(QWidget):
     def set_category(self, category) -> None:
         """切换分类并立即刷新；通知 / 托盘 / 首页跳转复用此入口。"""
         self._category = normalize_category(category)
+        if self._settings is not None:
+            self._settings.set_ui_state(
+                "reminder_center_category", self._category.value
+            )
         self._sync_category_buttons()
         self.refresh()
 

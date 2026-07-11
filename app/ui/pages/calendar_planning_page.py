@@ -55,21 +55,57 @@ class CalendarPlanningPage(QWidget):
         dependency_service: TaskDependencyService | None = None,
         scale_manager: UiScaleManager | None = None,
         recurring_service=None,
+        settings_store=None,
     ):
         super().__init__(parent)
         self._service = service
         self._dependency_service = dependency_service
         self._scale_manager = scale_manager
         self._recurring_service = recurring_service
+        self._settings = settings_store
         today = service.current_time().date()
         self._selected_date: date = today
         self._visible_month: tuple[int, int] = (today.year, today.month)
+        self._last_saved_position: tuple[str, str] | None = None
+        self._restore_position()
         self._day_plans: dict[date, DayPlan] = {}
         self._task_goals: dict[int, list[Goal]] = {}
         self._recurrence_labels: dict[int, str] = {}
         self._dependency_summaries: dict[int, TaskDependencySummary] = {}
         self._build_ui()
         self.refresh()
+
+    # ---------- v1.2：记住上次月份与选中日期 ----------
+
+    def _restore_position(self) -> None:
+        """恢复上次浏览位置；数据损坏时保持默认（今天）。"""
+        if self._settings is None:
+            return
+        saved_date = self._settings.get_ui_state("calendar_selected_date")
+        saved_month = self._settings.get_ui_state("calendar_visible_month")
+        try:
+            if isinstance(saved_date, str) and saved_date:
+                day = date.fromisoformat(saved_date)
+                self._selected_date = day
+                self._visible_month = (day.year, day.month)
+            if isinstance(saved_month, str) and saved_month:
+                year_text, month_text = saved_month.split("-")
+                year, month = int(year_text), int(month_text)
+                if 1 <= month <= 12:
+                    self._visible_month = (year, month)
+        except (ValueError, TypeError):
+            pass
+
+    def _persist_position(self) -> None:
+        if self._settings is None:
+            return
+        month = f"{self._visible_month[0]:04d}-{self._visible_month[1]:02d}"
+        state = (month, self._selected_date.isoformat())
+        if state == self._last_saved_position:
+            return
+        self._last_saved_position = state
+        self._settings.set_ui_state("calendar_visible_month", month)
+        self._settings.set_ui_state("calendar_selected_date", state[1])
 
     # ---------- 构建 ----------
 
@@ -207,6 +243,8 @@ class CalendarPlanningPage(QWidget):
         self._month_label.setText(f"{year}年{month}月")
         self._rebuild_grid(weeks, now)
         self._rebuild_day_panel(now)
+        # v1.2：任何路径改变月份 / 选中日期后都经过 refresh，统一在此记忆
+        self._persist_position()
 
     def _day_plan(self, day: date) -> DayPlan:
         return self._day_plans.get(day, DayPlan(day=day))

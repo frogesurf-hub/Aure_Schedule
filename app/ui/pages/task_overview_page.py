@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -121,12 +121,14 @@ class TaskOverviewPage(QWidget):
         dependency_service: TaskDependencyService | None = None,
         scale_manager: UiScaleManager | None = None,
         recurring_service=None,
+        settings_store=None,
     ):
         super().__init__(parent)
         self._service = service
         self._dependency_service = dependency_service
         self._scale_manager = scale_manager
         self._recurring_service = recurring_service
+        self._settings = settings_store
         self._row_tasks: list[Task] = []
         self._task_goals: dict[int, list[Goal]] = {}
         self._recurrence_labels: dict[int, str] = {}
@@ -137,7 +139,10 @@ class TaskOverviewPage(QWidget):
         self._display_now = service.current_time()
         self._descending = DEFAULT_SORT_DESCENDING[TaskSortKey.DUE_DATE]
         self._build_ui()
+        # v1.2：恢复上次筛选 / 排序 / 列宽（损坏时保持默认）
+        self._restore_view_state()
         self.refresh()
+        self._restore_column_widths()
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
@@ -183,7 +188,7 @@ class TaskOverviewPage(QWidget):
                     TASK_SOURCE_LABELS[source], source.value
                 )
             self._source_combo.currentIndexChanged.connect(
-                lambda _i: self.refresh()
+                self._on_filters_changed
             )
             toolbar.addWidget(self._source_combo)
             toolbar.addSpacing(5)
@@ -197,7 +202,7 @@ class TaskOverviewPage(QWidget):
         self._status_combo.addItem("已逾期", TaskViewStatus.OVERDUE.value)
         self._status_combo.addItem("已完成", TaskViewStatus.COMPLETED.value)
         self._status_combo.currentIndexChanged.connect(
-            lambda _index: self.refresh()
+            self._on_filters_changed
         )
         toolbar.addWidget(self._status_combo)
 
@@ -294,6 +299,13 @@ class TaskOverviewPage(QWidget):
         # 标题与描述改为固定初始宽度的可调列，保证始终可读。
         header_view.setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
         header_view.setSectionResizeMode(3, QHeaderView.ResizeMode.Interactive)
+        # v1.2：列宽变化防抖保存（拖动结束 400ms 后写入设置）
+        self._column_save_timer = QTimer(self)
+        self._column_save_timer.setSingleShot(True)
+        self._column_save_timer.timeout.connect(self._save_column_widths)
+        header_view.sectionResized.connect(
+            lambda *_args: self._column_save_timer.start(400)
+        )
         self.apply_ui_scale()
         self._table.itemSelectionChanged.connect(self._update_buttons)
         self._table.itemChanged.connect(self._on_item_changed)
@@ -306,6 +318,16 @@ class TaskOverviewPage(QWidget):
         empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         empty_layout.addStretch(1)
         empty_layout.addWidget(empty_label)
+        # v1.2：空状态提供合理下一步
+        clear_row = QHBoxLayout()
+        clear_row.addStretch(1)
+        self._clear_filters_btn = QPushButton("清除筛选")
+        self._clear_filters_btn.setObjectName("linkButton")
+        self._clear_filters_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._clear_filters_btn.clicked.connect(self._clear_filters)
+        clear_row.addWidget(self._clear_filters_btn)
+        clear_row.addStretch(1)
+        empty_layout.addLayout(clear_row)
         empty_layout.addStretch(1)
 
         self._stack = QStackedWidget()
@@ -335,11 +357,94 @@ class TaskOverviewPage(QWidget):
         self._descending = DEFAULT_SORT_DESCENDING[self._current_sort()]
         self._update_direction_button()
         self.refresh()
+        self._save_view_state()
 
     def _on_direction_toggled(self) -> None:
         self._descending = not self._descending
         self._update_direction_button()
         self.refresh()
+        self._save_view_state()
+
+    def _on_filters_changed(self, _index: int = 0) -> None:
+        self.refresh()
+        self._save_view_state()
+
+    def _clear_filters(self) -> None:
+        """空状态下一步：回到默认筛选（状态=全部，来源=常规任务）。"""
+        for combo in (self._status_combo, self._source_combo):
+            if combo is not None:
+                combo.blockSignals(True)
+                combo.setCurrentIndex(0)
+                combo.blockSignals(False)
+        self._on_filters_changed()
+
+    # ---------- v1.2：筛选 / 排序 / 列宽记忆 ----------
+
+    def _restore_view_state(self) -> None:
+        if self._settings is None:
+            return
+        filters = self._settings.get_ui_state("task_overview_filters")
+        if isinstance(filters, dict):
+            for combo, key in (
+                (self._source_combo, "source"),
+                (self._status_combo, "status"),
+            ):
+                if combo is None:
+                    continue
+                value = filters.get(key)
+                index = combo.findData(value) if value is not None else -1
+                if index >= 0:
+                    combo.blockSignals(True)
+                    combo.setCurrentIndex(index)
+                    combo.blockSignals(False)
+        sort_state = self._settings.get_ui_state("task_overview_sort")
+        if isinstance(sort_state, dict):
+            index = self._sort_combo.findData(sort_state.get("key"))
+            if index >= 0:
+                self._sort_combo.blockSignals(True)
+                self._sort_combo.setCurrentIndex(index)
+                self._sort_combo.blockSignals(False)
+                self._descending = DEFAULT_SORT_DESCENDING[
+                    self._current_sort()
+                ]
+            descending = sort_state.get("descending")
+            if isinstance(descending, bool):
+                self._descending = descending
+            self._update_direction_button()
+
+    def _save_view_state(self) -> None:
+        if self._settings is None:
+            return
+        filters = {"status": self._status_combo.currentData()}
+        if self._source_combo is not None:
+            filters["source"] = self._source_combo.currentData()
+        self._settings.set_ui_state("task_overview_filters", filters)
+        self._settings.set_ui_state("task_overview_sort", {
+            "key": self._sort_combo.currentData(),
+            "descending": self._descending,
+        })
+
+    def _restore_column_widths(self) -> None:
+        if self._settings is None:
+            return
+        widths = self._settings.get_ui_state("task_table_column_widths")
+        if not isinstance(widths, list):
+            return
+        for column in (1, 3):        # 仅手动可调的标题 / 描述列
+            if (
+                column < len(widths)
+                and isinstance(widths[column], int)
+                and widths[column] > 20
+            ):
+                self._table.setColumnWidth(column, widths[column])
+
+    def _save_column_widths(self) -> None:
+        if self._settings is None:
+            return
+        self._settings.set_ui_state("task_table_column_widths", [
+            self._table.columnWidth(column)
+            for column in range(self._table.columnCount())
+        ])
 
     def _update_direction_button(self) -> None:
         self._direction_btn.setText("↓ 降序" if self._descending else "↑ 升序")
@@ -446,8 +551,13 @@ class TaskOverviewPage(QWidget):
                     if task.id in self._checked_ids
                     else Qt.CheckState.Unchecked
                 )
+            if col == 1:
+                # v1.2：长标题被列宽截断时悬停可见完整内容
+                item.setToolTip(task.title)
             if col == 2:
                 item.setToolTip(_goal_tooltip(self._task_goals.get(task.id, [])))
+            if col == 3 and task.description:
+                item.setToolTip(task.description)
             if view_status is TaskViewStatus.COMPLETED:
                 item.setForeground(QColor(COLOR_TEXT_COMPLETED))
                 if col == 1:

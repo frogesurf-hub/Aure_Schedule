@@ -61,6 +61,16 @@ def main() -> int:
         setup_logging()
         logger = get_logger("main")
         logger.info("Aure Schedule 启动")
+        # v1.2 发布候选：未捕获异常写入日志（不含任务正文）
+        default_hook = sys.excepthook
+
+        def _log_unhandled(exc_type, exc, tb):
+            logging.getLogger(LOGGER_NAME).critical(
+                "未捕获异常", exc_info=(exc_type, exc, tb)
+            )
+            default_hook(exc_type, exc, tb)
+
+        sys.excepthook = _log_unhandled
 
         # 读取用户缩放设置并按当前倍率应用全局主题
         scale_manager = UiScaleManager(SettingsStore(), app)
@@ -154,6 +164,8 @@ def main() -> int:
     else:
         logger.info("系统托盘不可用，关闭窗口将直接退出")
 
+    # v1.2：恢复上次窗口几何 / 最大化状态（越界自动纠正）
+    window.restore_window_state()
     window.show()
     # 自动备份：距上次超过 24 小时才触发；失败绝不阻止启动。
     # 放在引导之前执行，不依赖任何用户交互。

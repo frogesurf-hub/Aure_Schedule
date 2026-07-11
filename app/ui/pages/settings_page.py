@@ -59,6 +59,8 @@ class SettingsPage(QWidget):
     test_reminder_requested = Signal()
     data_restored = Signal()
     reopen_onboarding_requested = Signal()
+    # v1.2：减少界面动效
+    reduce_motion_changed = Signal(bool)
 
     def __init__(
         self,
@@ -140,6 +142,15 @@ class SettingsPage(QWidget):
             hint = QLabel("UI 缩放入口位于每个页面右上角。")
             hint.setObjectName("faintLabel")
             box.addWidget(hint)
+        # v1.2：减少界面动效（默认关闭）
+        self._reduce_motion_check = QCheckBox(
+            "减少界面动效（页面切换与提示直接显示，功能不受影响）"
+        )
+        self._reduce_motion_check.setChecked(
+            self._settings.get_reduce_motion()
+        )
+        self._reduce_motion_check.toggled.connect(self._on_reduce_motion)
+        box.addWidget(self._reduce_motion_check)
         return card
 
     def _build_reminder_card(self) -> QFrame:
@@ -351,6 +362,10 @@ class SettingsPage(QWidget):
         self._test_hint.setText(
             "" if checked else "提醒已关闭，测试提醒不可用。"
         )
+
+    def _on_reduce_motion(self, checked: bool) -> None:
+        self._settings.set_reduce_motion(checked)
+        self.reduce_motion_changed.emit(checked)
 
     # ---------- 后台与托盘（v1.1） ----------
 
