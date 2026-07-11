@@ -39,9 +39,31 @@ class ReminderScheduler(QObject):
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self._on_tick)
         self._started = False
+        # v1.1：托盘“暂停提醒”——仅当前运行会话，不写设置、不影响总开关
+        self._session_paused = False
 
     def is_enabled(self) -> bool:
         return self._settings.get_reminder_enabled()
+
+    @property
+    def is_started(self) -> bool:
+        return self._started
+
+    @property
+    def is_timer_active(self) -> bool:
+        return self._timer.isActive()
+
+    @property
+    def is_session_paused(self) -> bool:
+        return self._session_paused
+
+    def set_session_paused(self, paused: bool) -> None:
+        """托盘临时暂停 / 恢复；定时器保持运行，检查时静默跳过。"""
+        self._session_paused = bool(paused)
+        logger.info(
+            "提醒调度器%s（托盘会话级）",
+            "已暂停" if self._session_paused else "已恢复",
+        )
 
     # ---------- 生命周期 ----------
 
@@ -69,7 +91,7 @@ class ReminderScheduler(QObject):
     # ---------- 检查（可注入 now，便于测试） ----------
 
     def run_startup(self, now: datetime | None = None) -> list:
-        if not self.is_enabled():
+        if not self.is_enabled() or self._session_paused:
             return []
         batches = self._service.startup_batches(now)
         self._deliver(batches)
@@ -77,7 +99,7 @@ class ReminderScheduler(QObject):
 
     def run_slot(self, slot: str, now: datetime | None = None) -> list:
         """某固定时段的检查：当天截止；23:00 额外近期截止。"""
-        if not self.is_enabled():
+        if not self.is_enabled() or self._session_paused:
             return []
         batches = []
         due = self._service.due_day_slot_batch(slot, now)

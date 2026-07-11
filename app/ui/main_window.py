@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
+    QApplication,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -32,8 +33,17 @@ from app.ui.pages.settings_page import SettingsPage
 from app.ui.pages.task_overview_page import TaskOverviewPage
 from app.ui.pages.weekly_review_page import WeeklyReviewPage
 from app.ui.scaling import UiScaleManager, spx
+from app.ui.tray_controller import TrayController
 from app.ui.widgets.decorations import BRAND_DIVIDER_SVG, BotanicalOrnament
 from app.ui.widgets.in_app_toast import ToastHost
+from app.utils.logger import get_logger
+
+logger = get_logger("ui.main_window")
+
+_TRAY_HINT_TEXT = (
+    "Aure Schedule 已最小化到系统托盘，提醒会继续运行。\n"
+    "可在托盘图标中选择“显示主窗口”或“退出 Aure Schedule”。"
+)
 
 NAV_ITEMS = (
     "首页", "任务总览", "日历计划", "周期任务",
@@ -76,12 +86,20 @@ class MainWindow(QMainWindow):
         self._settings_store = settings_store
         self._weekly_review_service = weekly_review_service
         self._reflection_service = reflection_service
-        # 应用内 Toast 兜底 + 通知后端（原生 Windows 通知失败自动回退）
+        # 通知降级链（v1.1 修正）：原生 Windows 通知 → 托盘气泡 →
+        # 应用内 Toast（仅窗口可见时）。托盘此刻尚未创建，
+        # 回调在发送时才解析 self._tray，避免构造顺序耦合。
         self._toast_host = ToastHost(self)
         self._notifier = FallbackNotifier(
-            create_windows_notifier(), InAppToastNotifier(self._toast_host)
+            create_windows_notifier(),
+            InAppToastNotifier(self._toast_host),
+            tray_send=self._notify_via_tray,
+            window_visible=self._is_visible_for_toast,
         )
         self._scheduler = None
+        self._tray = None
+        # v1.1：托盘退出与关闭到托盘的分流标志
+        self._force_quit = False
         self.setWindowTitle("Aure Schedule")
         # 初始窗口随当前缩放放大；最小尺寸保持固定，避免小屏无法缩窗
         self.resize(spx(1160), spx(740))
@@ -223,7 +241,16 @@ class MainWindow(QMainWindow):
                 reminder_service, self._notifier, settings_store,
                 clock=service.current_time, parent=self,
             )
+        # v1.1：系统托盘（不可用时 is_available=False，关闭窗口直接退出）
+        if settings_store is not None:
+            self._tray = TrayController(
+                self,
+                scheduler=self._scheduler,
+                settings_store=settings_store,
+                parent=self,
+            )
         if isinstance(self._settings_page, SettingsPage):
+            self._settings_page.set_tray_available(self.tray_available)
             self._settings_page.reminder_enabled_changed.connect(
                 self._on_reminder_enabled_changed
             )
@@ -258,10 +285,85 @@ class MainWindow(QMainWindow):
             severity="soon",
         )
 
+    # ---------- v1.1：托盘与关闭 / 退出 ----------
+
+    @property
+    def tray_available(self) -> bool:
+        return self._tray is not None and self._tray.is_available
+
+    def _should_close_to_tray(self) -> bool:
+        return (
+            self.tray_available
+            and self._settings_store is not None
+            and self._settings_store.get_close_to_tray_enabled()
+        )
+
+    def _maybe_show_tray_hint(self) -> None:
+        """首次隐藏到托盘时提示一次，之后不再打扰。"""
+        if self._settings_store is None or self._tray is None:
+            return
+        if self._settings_store.get_tray_close_hint_shown():
+            return
+        self._tray.show_message("Aure Schedule 仍在运行", _TRAY_HINT_TEXT)
+        self._settings_store.set_tray_close_hint_shown(True)
+
+    def _notify_via_tray(self, title: str, body: str) -> bool:
+        """通知降级链的托盘气泡渠道；托盘不可用返回 False 继续回退。"""
+        if self._tray is None or not self._tray.is_available:
+            return False
+        return self._tray.show_message(title, body)
+
+    def _is_visible_for_toast(self) -> bool:
+        """应用内 Toast 只有窗口真正可见时才有意义（隐藏/最小化看不到）。"""
+        return self.isVisible() and not self.isMinimized()
+
+    def show_from_tray(self) -> None:
+        """从托盘恢复显示：不新建窗口，只恢复当前实例。
+
+        刻意保持用户离开时所在的页面，不强制跳转首页——
+        “打开今日计划”“打开任务总览”才是明确的跳转入口。
+        """
+        self.setWindowState(
+            self.windowState() & ~Qt.WindowState.WindowMinimized
+        )
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        self._dashboard.refresh()
+        logger.info("主窗口已从托盘恢复显示")
+
+    def open_today_plan(self) -> None:
+        self.show_from_tray()
+        self._nav.setCurrentRow(NAV_CALENDAR)
+        go = getattr(self._calendar, "go_to_date", None)
+        if callable(go):
+            go(self._service.current_time().date())
+
+    def open_overview(self) -> None:
+        self.show_from_tray()
+        self._nav.setCurrentRow(NAV_OVERVIEW)
+
+    def force_quit(self) -> None:
+        """托盘“退出 Aure Schedule”：绕过关闭到托盘拦截，真正退出。"""
+        self._force_quit = True
+        self.close()
+
     def closeEvent(self, event) -> None:
+        if not self._force_quit and self._should_close_to_tray():
+            event.ignore()
+            self.hide()
+            self._maybe_show_tray_hint()
+            logger.info("主窗口已隐藏到系统托盘，提醒调度继续运行")
+            return
         if self._scheduler is not None:
             self._scheduler.stop()
+        if self._tray is not None:
+            self._tray.hide()
+        logger.info("Aure Schedule 正在退出，提醒调度器已停止")
         super().closeEvent(event)
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()
 
     def _build_sidebar(self) -> QFrame:
         sidebar = QFrame()
@@ -372,6 +474,8 @@ class MainWindow(QMainWindow):
         self._root_box.setContentsMargins(spx(9), spx(9), spx(9), spx(9))
         self._root_box.setSpacing(spx(8))
         self._brand_ornament.apply_ui_scale()
+        if self._tray is not None:
+            self._tray.apply_ui_scale()
         for index in range(self._stack.count()):
             page = self._stack.widget(index)
             apply_scale = getattr(page, "apply_ui_scale", None)

@@ -28,9 +28,14 @@ from app.ui.widgets.decorations import PageTitleRule
 from app.ui.widgets.scale_control import UiScaleControl
 
 _RUNTIME_HINT = (
-    "提醒仅在 Aure Schedule 正在运行时检查。\n"
-    "关闭程序后不会后台提醒；系统托盘常驻将在后续版本提供。"
+    "提醒仅在 Aure Schedule 正在运行时检查（包括最小化到系统托盘时）。\n"
+    "从托盘菜单退出后，关闭期间不会发送提醒。"
 )
+_TRAY_LIMIT_HINT = (
+    "Aure Schedule 只有在程序运行时才能提醒。\n"
+    "若从托盘菜单退出，关闭期间不会发送提醒。"
+)
+_TRAY_UNAVAILABLE_HINT = "当前系统托盘不可用，关闭窗口将直接退出。"
 _RULE_HINT = (
     "近期截止：启动时与每日 23:00 检查距截止 15 天内任务。\n"
     "截止当天：09:00、12:00、16:00、20:00、23:00 提醒。\n"
@@ -101,6 +106,7 @@ class SettingsPage(QWidget):
 
         body.addWidget(self._build_appearance_card())
         body.addWidget(self._build_reminder_card())
+        body.addWidget(self._build_tray_card())
         if self._backup_service is not None:
             body.addWidget(self._build_data_card())
         body.addWidget(self._build_app_card())
@@ -161,6 +167,42 @@ class SettingsPage(QWidget):
         test_row.addWidget(self._test_hint)
         test_row.addStretch(1)
         box.addLayout(test_row)
+        return card
+
+    def _build_tray_card(self) -> QFrame:
+        """v1.1：后台与托盘。"""
+        card, box = self._card("后台与托盘")
+        self._close_to_tray_check = QCheckBox(
+            "关闭窗口时最小化到系统托盘（程序继续运行并提醒）"
+        )
+        self._close_to_tray_check.setChecked(
+            self._settings.get_close_to_tray_enabled()
+        )
+        self._close_to_tray_check.toggled.connect(
+            self._settings.set_close_to_tray_enabled
+        )
+        box.addWidget(self._close_to_tray_check)
+
+        limit_hint = QLabel(_TRAY_LIMIT_HINT)
+        limit_hint.setObjectName("mutedLabel")
+        limit_hint.setWordWrap(True)
+        box.addWidget(limit_hint)
+
+        self._tray_unavailable_label = QLabel(_TRAY_UNAVAILABLE_HINT)
+        self._tray_unavailable_label.setObjectName("mutedLabel")
+        self._tray_unavailable_label.setWordWrap(True)
+        self._tray_unavailable_label.setVisible(False)
+        box.addWidget(self._tray_unavailable_label)
+
+        hint_row = QHBoxLayout()
+        self._reset_tray_hint_btn = QPushButton("重新显示托盘提示")
+        self._reset_tray_hint_btn.clicked.connect(self._on_reset_tray_hint)
+        hint_row.addWidget(self._reset_tray_hint_btn)
+        self._tray_hint_feedback = QLabel("")
+        self._tray_hint_feedback.setObjectName("faintLabel")
+        hint_row.addWidget(self._tray_hint_feedback)
+        hint_row.addStretch(1)
+        box.addLayout(hint_row)
         return card
 
     def _build_data_card(self) -> QFrame:
@@ -309,6 +351,19 @@ class SettingsPage(QWidget):
         self._test_hint.setText(
             "" if checked else "提醒已关闭，测试提醒不可用。"
         )
+
+    # ---------- 后台与托盘（v1.1） ----------
+
+    def set_tray_available(self, available: bool) -> None:
+        """主窗口托盘初始化后调用；不可用时禁用勾选并显示降级说明。"""
+        available = bool(available)
+        self._tray_unavailable_label.setVisible(not available)
+        self._close_to_tray_check.setEnabled(available)
+        self._reset_tray_hint_btn.setEnabled(available)
+
+    def _on_reset_tray_hint(self) -> None:
+        self._settings.set_tray_close_hint_shown(False)
+        self._tray_hint_feedback.setText("已重置，下次最小化到托盘时会再次提示。")
 
     # ---------- 备份 / 恢复 ----------
 

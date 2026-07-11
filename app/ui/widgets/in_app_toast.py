@@ -1,7 +1,7 @@
 """应用内 Toast（v0.8）：低调、非模态、自动消失的提醒兜底提示。
 
 使用 Aure Journal 主题：逾期用克制砖红边框，近期/今天用古金。
-不遮挡主要表单，不做系统托盘。
+不遮挡主要表单；系统托盘由 app/ui/tray_controller.py 负责（v1.1）。
 """
 from __future__ import annotations
 
