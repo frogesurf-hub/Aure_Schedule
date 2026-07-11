@@ -31,6 +31,19 @@ class ReminderSeverity(str, Enum):
     SOON = "soon"
 
 
+# v1.1.1：通知点击跳转——严重度 → 提醒中心分类（与 ReminderCategory 值一致）
+REMINDER_SEVERITY_CATEGORY: dict[ReminderSeverity, str] = {
+    ReminderSeverity.OVERDUE: "overdue",
+    ReminderSeverity.TODAY: "today_due",
+    ReminderSeverity.SOON: "upcoming",
+}
+
+
+def category_for_batch(batch: "ReminderBatch") -> str:
+    """一条汇总通知点击后应进入的提醒中心分类；未知严重度回到全部关注。"""
+    return REMINDER_SEVERITY_CATEGORY.get(batch.severity, "all")
+
+
 def due_soon_label(days: int) -> str:
     """近期截止的天数标签：明天截止 / 距截止 N 天。"""
     return "明天截止" if days == 1 else f"距截止 {days} 天"
@@ -51,14 +64,29 @@ class ReminderItem:
     importance: int
     label: str
     is_recurrence: bool = False
+    # v1.1.1：通知正文按规则聚合——未单独调整的周期实例带规则 id
+    recurrence_rule_id: int | None = None
+    is_standalone: bool = True
 
     def content_line(self) -> str:
         return f"• {self.title}（{self.label}）"
 
 
+# 通知正文里规则聚合行的量词：按批次严重度选择
+_SEVERITY_GROUP_WORDS: dict[ReminderSeverity, str] = {
+    ReminderSeverity.OVERDUE: "逾期",
+    ReminderSeverity.TODAY: "今天截止",
+    ReminderSeverity.SOON: "近期截止",
+}
+
+
 @dataclass
 class ReminderBatch:
-    """一轮提醒的一条汇总通知（一类一条，正文最多 3 项）。"""
+    """一轮提醒的一条汇总通知（一类一条，正文最多 3 组）。
+
+    v1.1.1：未单独调整的周期实例按规则聚合为一行“标题：逾期 N 次”，
+    避免同一规则刷屏；total / 去重仍按真实实例数，不受聚合影响。
+    """
 
     kind: ReminderKind
     severity: ReminderSeverity
@@ -69,10 +97,37 @@ class ReminderBatch:
     def total(self) -> int:
         return len(self.items)
 
+    def display_lines(self) -> list[str]:
+        """展示组：普通任务 / 单独调整实例逐条，规则实例聚合为一行。"""
+        lines: list[str] = []
+        rule_counts: dict[int, int] = {}
+        rule_line_index: dict[int, int] = {}
+        for item in self.items:
+            rule_id = item.recurrence_rule_id
+            if item.is_recurrence and rule_id is not None and not item.is_standalone:
+                if rule_id in rule_line_index:
+                    rule_counts[rule_id] += 1
+                    continue
+                rule_line_index[rule_id] = len(lines)
+                rule_counts[rule_id] = 1
+                lines.append(item.title)     # 占位，稍后带次数重写
+            else:
+                lines.append(item.content_line())
+        word = _SEVERITY_GROUP_WORDS.get(self.severity, "待处理")
+        for rule_id, index in rule_line_index.items():
+            count = rule_counts[rule_id]
+            title = lines[index]
+            lines[index] = (
+                f"• {title}：{word} {count} 次" if count > 1
+                else f"• {title}（{word}）"
+            )
+        return lines
+
     def body(self, max_lines: int = 3) -> str:
-        lines = [item.content_line() for item in self.items[:max_lines]]
-        if self.total > max_lines:
-            lines.append(f"另有 {self.total - max_lines} 项")
+        groups = self.display_lines()
+        lines = groups[:max_lines]
+        if len(groups) > max_lines:
+            lines.append(f"另有 {len(groups) - max_lines} 个任务/周期规则")
         return "\n".join(lines)
 
 

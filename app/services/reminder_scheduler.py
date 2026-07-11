@@ -94,7 +94,9 @@ class ReminderScheduler(QObject):
         if not self.is_enabled() or self._session_paused:
             return []
         batches = self._service.startup_batches(now)
-        self._deliver(batches)
+        # 启动可能连发多条摘要，托盘点击上下文统一为“全部关注”，
+        # 避免后一条覆盖前一条导致跳错分类（v1.1.1）
+        self._deliver(batches, category="all")
         return batches
 
     def run_slot(self, slot: str, now: datetime | None = None) -> list:
@@ -112,9 +114,9 @@ class ReminderScheduler(QObject):
         self._deliver(batches)
         return batches
 
-    def _deliver(self, batches) -> None:
+    def _deliver(self, batches, category: str | None = None) -> None:
         for batch in batches:
-            notify_batch(self._notifier, batch)
+            notify_batch(self._notifier, batch, category=category)
 
     # ---------- 定时 ----------
 

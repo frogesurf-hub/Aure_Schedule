@@ -200,7 +200,7 @@ def test_body_truncates_to_three_with_more(svc, reminders):
     assert today.total == 5
     body = today.body(max_lines=3)
     assert body.count("•") == 3
-    assert "另有 2 项" in body
+    assert "另有 2 个任务/周期规则" in body
 
 
 # ---------- 首页“需要关注” ----------

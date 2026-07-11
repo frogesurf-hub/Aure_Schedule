@@ -96,6 +96,11 @@ class ReminderService:
             importance=task.importance,
             label=label,
             is_recurrence=task.is_recurrence_instance,
+            recurrence_rule_id=task.recurrence_rule_id,
+            # 单独调整（override / 延期）的实例在通知里逐条显示
+            is_standalone=bool(
+                task.is_recurrence_override or task.delay_count > 0
+            ),
         )
 
     def _today_label(self, task: Task) -> str:
