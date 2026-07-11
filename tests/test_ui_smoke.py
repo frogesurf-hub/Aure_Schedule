@@ -50,7 +50,9 @@ def test_main_window_all_pages(qapp, service, goal_service):
         assert window._stack.currentIndex() == row
 
     # 回到任务总览，确认表格行数与数据一致
-    window._nav.setCurrentRow(1)
+    from app.ui.main_window import NAV_OVERVIEW
+
+    window._nav.setCurrentRow(NAV_OVERVIEW)
     assert window._overview._table.rowCount() == 3
     window.close()
 
@@ -460,9 +462,11 @@ def test_dashboard_goal_link_progress_summary(qapp, service, goal_service):
 
 
 def test_linked_task_navigation_goes_to_overview(qapp, service, goal_service):
+    from app.ui.main_window import NAV_OVERVIEW
+
     window = MainWindow(service, goal_service)
     window._goal_center.view_tasks_requested.emit()
-    assert window._nav.currentRow() == 1
+    assert window._nav.currentRow() == NAV_OVERVIEW
     assert window._stack.currentWidget() is window._overview
     window.close()
 

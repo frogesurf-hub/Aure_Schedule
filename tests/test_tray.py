@@ -39,6 +39,7 @@ TODAY = NOW.date()
 
 MENU_TEXTS = [
     "显示主窗口",
+    "打开提醒中心",
     "打开今日计划",
     "打开任务总览",
     "暂停提醒",
@@ -590,12 +591,15 @@ def test_hidden_window_test_reminder_shows_tray_message_not_toast(
     assert window.isHidden()
     sent = []
     monkeypatch.setattr(
-        window._tray, "show_message",
-        lambda title, body: (sent.append((title, body)), True)[1],
+        window._tray, "show_actionable_message",
+        lambda title, body, category: (
+            sent.append((title, body, category)), True
+        )[1],
     )
     window._tray._test_action.trigger()
     assert len(sent) == 1
     assert "测试提醒" in sent[0][0]
+    assert sent[0][2] == "all"                  # 点击回到全部关注
     assert window._toast_host.toasts == []      # 不是只弹隐藏的 Toast
     assert reminder_repository.count_for_task(task.id) == 0   # 不写去重表
     window.force_quit()
@@ -612,11 +616,11 @@ def test_visible_window_test_reminder_reaches_user(
     window.show()
     sent = []
     monkeypatch.setattr(
-        window._tray, "show_message",
-        lambda title, body: (sent.append((title, body)), True)[1],
+        window._tray, "show_actionable_message",
+        lambda title, body, category: (sent.append((title, body)), True)[1],
     )
     window._tray._test_action.trigger()
-    # 原生不可用时按降级顺序落在托盘气泡；用户必有一种可见反馈
+    # 原生不可用时按降级顺序落在可点击托盘通知；用户必有一种可见反馈
     assert len(sent) == 1 or len(window._toast_host.toasts) == 1
     window.force_quit()
 
@@ -648,8 +652,8 @@ def test_test_reminder_paused_then_resumed_with_real_chain(
     window.close()
     sent = []
     monkeypatch.setattr(
-        window._tray, "show_message",
-        lambda title, body: (sent.append((title, body)), True)[1],
+        window._tray, "show_actionable_message",
+        lambda title, body, category: (sent.append((title, body)), True)[1],
     )
     window._tray._pause_action.trigger()        # 暂停：入口禁用，不发送
     assert not window._tray._test_action.isEnabled()

@@ -23,11 +23,13 @@ from app.services.notification_service import (
 )
 from app.services.reminder_scheduler import ReminderScheduler
 from app.services.task_service import TaskService
+from app.services.reminder_center_service import ReminderCenterService
 from app.ui.pages.calendar_planning_page import CalendarPlanningPage
 from app.ui.pages.dashboard_page import DashboardPage
 from app.ui.pages.goal_center_page import GoalCenterPage
 from app.ui.pages.placeholder_page import PlaceholderPage
 from app.ui.pages.recurring_tasks_page import RecurringTasksPage
+from app.ui.pages.reminder_center_page import ReminderCenterPage
 from app.ui.pages.repentance_page import RepentancePage
 from app.ui.pages.settings_page import SettingsPage
 from app.ui.pages.task_overview_page import TaskOverviewPage
@@ -46,17 +48,18 @@ _TRAY_HINT_TEXT = (
 )
 
 NAV_ITEMS = (
-    "首页", "任务总览", "日历计划", "周期任务",
+    "首页", "提醒中心", "任务总览", "日历计划", "周期任务",
     "目标中心", "周总结", "忏悔页", "设置",
 )
 # 各页面在 stack / nav 中的固定索引，供导航跳转使用
-NAV_OVERVIEW = 1
-NAV_CALENDAR = 2
-NAV_RECURRING = 3
-NAV_GOALS = 4
-NAV_WEEKLY = 5
-NAV_REPENTANCE = 6
-NAV_SETTINGS = 7
+NAV_REMINDER = 1
+NAV_OVERVIEW = 2
+NAV_CALENDAR = 3
+NAV_RECURRING = 4
+NAV_GOALS = 5
+NAV_WEEKLY = 6
+NAV_REPENTANCE = 7
+NAV_SETTINGS = 8
 _SIDEBAR_WIDTH = 188
 
 
@@ -95,6 +98,7 @@ class MainWindow(QMainWindow):
             InAppToastNotifier(self._toast_host),
             tray_send=self._notify_via_tray,
             window_visible=self._is_visible_for_toast,
+            tray_actionable=self._notify_via_tray_actionable,
         )
         self._scheduler = None
         self._tray = None
@@ -115,6 +119,10 @@ class MainWindow(QMainWindow):
         root.addWidget(self._build_sidebar())
 
         self._stack = QStackedWidget()
+        # v1.1.1：提醒中心（只读聚合服务，页面不做时间判断）
+        self._reminder_center_service = ReminderCenterService(
+            service, recurring_service=recurring_service
+        )
         self._dashboard = DashboardPage(
             service,
             goal_service,
@@ -179,14 +187,22 @@ class MainWindow(QMainWindow):
             if reflection_service is not None
             else PlaceholderPage("忏悔页", scale_manager=scale_manager)
         )
+        self._reminder_center = ReminderCenterPage(
+            self._reminder_center_service,
+            service,
+            dependency_service=dependency_service,
+            recurring_service=recurring_service,
+            scale_manager=scale_manager,
+        )
         self._stack.addWidget(self._dashboard)        # 0 首页
-        self._stack.addWidget(self._overview)          # 1 任务总览
-        self._stack.addWidget(self._calendar)          # 2 日历计划
-        self._stack.addWidget(self._recurring_page)    # 3 周期任务
-        self._stack.addWidget(self._goal_center)       # 4 目标中心
-        self._stack.addWidget(self._weekly_page)       # 5 周总结
-        self._stack.addWidget(self._repentance_page)   # 6 忏悔页
-        self._stack.addWidget(self._settings_page)     # 7 设置
+        self._stack.addWidget(self._reminder_center)  # 1 提醒中心
+        self._stack.addWidget(self._overview)          # 2 任务总览
+        self._stack.addWidget(self._calendar)          # 3 日历计划
+        self._stack.addWidget(self._recurring_page)    # 4 周期任务
+        self._stack.addWidget(self._goal_center)       # 5 目标中心
+        self._stack.addWidget(self._weekly_page)       # 6 周总结
+        self._stack.addWidget(self._repentance_page)   # 7 忏悔页
+        self._stack.addWidget(self._settings_page)     # 8 设置
         root.addWidget(self._stack, 1)
 
         self.setCentralWidget(central)
@@ -194,6 +210,15 @@ class MainWindow(QMainWindow):
         self._dashboard.view_all_requested.connect(
             lambda: self._nav.setCurrentRow(NAV_OVERVIEW)
         )
+        # v1.1.1：首页“需要关注”→ 提醒中心；提醒中心操作后跨页刷新
+        self._dashboard.view_reminder_center_requested.connect(
+            lambda: self.open_reminder_center()
+        )
+        self._reminder_center.tasks_changed.connect(
+            self._on_reminder_center_tasks_changed
+        )
+        # 规则摘要卡 → 周期任务页并选中规则（复用既有跳转）
+        self._reminder_center.view_rule_requested.connect(self._on_view_rule)
         self._dashboard.view_goals_requested.connect(
             lambda: self._nav.setCurrentRow(NAV_GOALS)
         )
@@ -279,10 +304,12 @@ class MainWindow(QMainWindow):
             self._scheduler.set_enabled(enabled)
 
     def _on_test_reminder(self) -> None:
+        # 测试提醒带“全部关注”上下文：点击可回到提醒中心（spec：或恢复主窗口）
         self._notifier.send(
             "测试提醒",
             "这是一条 Aure Schedule 测试提醒。若你看到它，通知功能可用。",
             severity="soon",
+            payload={"category": "all"},
         )
 
     # ---------- v1.1：托盘与关闭 / 退出 ----------
@@ -313,6 +340,14 @@ class MainWindow(QMainWindow):
             return False
         return self._tray.show_message(title, body)
 
+    def _notify_via_tray_actionable(
+        self, title: str, body: str, category: str
+    ) -> bool:
+        """带跳转上下文的托盘通知（v1.1.1）：点击进入提醒中心对应分类。"""
+        if self._tray is None or not self._tray.is_available:
+            return False
+        return self._tray.show_actionable_message(title, body, category)
+
     def _is_visible_for_toast(self) -> bool:
         """应用内 Toast 只有窗口真正可见时才有意义（隐藏/最小化看不到）。"""
         return self.isVisible() and not self.isMinimized()
@@ -342,6 +377,18 @@ class MainWindow(QMainWindow):
     def open_overview(self) -> None:
         self.show_from_tray()
         self._nav.setCurrentRow(NAV_OVERVIEW)
+
+    def open_reminder_center(self, category=None) -> None:
+        """恢复主窗口并进入提醒中心（通知 / 托盘 / 首页共用入口）。
+
+        category 为通知上下文（"overdue"/"today_due"/…），
+        None 或无法识别时进入“全部关注”。
+        """
+        self.show_from_tray()
+        self._nav.setCurrentRow(NAV_REMINDER)
+        self._reminder_center.set_category(category)
+        logger.info("已打开提醒中心（分类 %s）",
+                    self._reminder_center.current_category.value)
 
     def force_quit(self) -> None:
         """托盘“退出 Aure Schedule”：绕过关闭到托盘拦截，真正退出。"""
@@ -422,19 +469,24 @@ class MainWindow(QMainWindow):
 
     def _on_rules_changed(self) -> None:
         """周期规则变化后刷新受影响的其它页面（不动日历未来实例语义）。"""
-        for page in (self._dashboard, self._overview, self._calendar):
+        for page in (
+            self._dashboard, self._overview, self._calendar,
+            self._reminder_center,
+        ):
             page.refresh()
 
     def _on_calendar_tasks_changed(self) -> None:
         """日历拖动改期后刷新任务总览与首页（日历自身已刷新）。"""
         self._overview.refresh()
         self._dashboard.refresh()
+        self._reminder_center.refresh()
 
     def _on_overview_tasks_changed(self) -> None:
         """批量删除后刷新首页、日历、周期任务、周总结、忏悔页。"""
         for page in (
             self._dashboard, self._calendar, self._recurring_page,
             self._weekly_page, self._repentance_page,
+            self._reminder_center,
         ):
             refresh = getattr(page, "refresh", None)
             if callable(refresh):
@@ -445,6 +497,17 @@ class MainWindow(QMainWindow):
         self._dashboard.refresh()
         self._overview.refresh()
         self._calendar.refresh()
+        self._reminder_center.refresh()
+
+    def _on_reminder_center_tasks_changed(self) -> None:
+        """提醒中心完成 / 延期任务后刷新其它页面（自身已刷新）。"""
+        for page in (
+            self._dashboard, self._overview, self._calendar,
+            self._recurring_page, self._weekly_page, self._repentance_page,
+        ):
+            refresh = getattr(page, "refresh", None)
+            if callable(refresh):
+                refresh()
 
     def refresh_all_pages(self) -> None:
         """恢复备份等全局数据变化后，刷新全部页面。"""

@@ -10,6 +10,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from app.models.reminder import category_for_batch
 from app.utils.logger import get_logger
 
 logger = get_logger("services.notification_service")
@@ -98,13 +99,24 @@ class FallbackNotifier(Notifier):
         fallback: Notifier | None,
         tray_send: Callable[[str, str], bool] | None = None,
         window_visible: Callable[[], bool] | None = None,
+        tray_actionable: Callable[[str, str, str], bool] | None = None,
     ):
         self._primary = primary
         self._fallback = fallback
         self._tray_send = tray_send
         self._window_visible = window_visible
+        self._tray_actionable = tray_actionable
 
     def send(self, title, body, severity="soon", payload=None) -> None:
+        # v1.1.1：带跳转上下文的汇总提醒优先走可点击托盘通知——
+        # winotify 无进程内点击回调，托盘 messageClicked 才能可靠跳转。
+        category = (payload or {}).get("category") if payload else None
+        if category and self._tray_actionable is not None:
+            try:
+                if self._tray_actionable(title, body, str(category)):
+                    return
+            except Exception:
+                logger.exception("可点击托盘通知失败，回退普通通知链")
         if self._primary is not None:
             try:
                 self._primary.send(title, body, severity, payload)
@@ -133,7 +145,16 @@ class FallbackNotifier(Notifier):
         )
 
 
-def notify_batch(notifier: Notifier, batch) -> None:
-    """把一个提醒批次作为一条汇总通知发送。"""
+def notify_batch(notifier: Notifier, batch, category: str | None = None) -> None:
+    """把一个提醒批次作为一条汇总通知发送。
+
+    category 为点击跳转的提醒中心分类；缺省按批次严重度映射，
+    显式传入（如启动多批次统一 "all"）可覆盖。
+    """
     severity = getattr(batch.severity, "value", batch.severity)
-    notifier.send(batch.title, batch.body(), severity=severity)
+    if category is None:
+        category = category_for_batch(batch)
+    notifier.send(
+        batch.title, batch.body(), severity=severity,
+        payload={"category": category},
+    )

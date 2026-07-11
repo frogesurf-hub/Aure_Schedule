@@ -57,6 +57,8 @@ class _ClickableFrame(QFrame):
 
 class DashboardPage(QWidget):
     view_all_requested = Signal()
+    # v1.1.1：“需要关注”→ 提醒中心（全部关注）
+    view_reminder_center_requested = Signal()
     view_goals_requested = Signal()
     view_weekly_requested = Signal()
     view_repentance_requested = Signal()
@@ -242,10 +244,10 @@ class DashboardPage(QWidget):
         title.setObjectName("attentionTitle")
         self._attention_count_label = QLabel()
         self._attention_count_label.setObjectName("faintLabel")
-        view_all = QPushButton("查看任务总览")
+        view_all = QPushButton("查看全部")
         view_all.setObjectName("linkButton")
         view_all.setCursor(Qt.CursorShape.PointingHandCursor)
-        view_all.clicked.connect(self.view_all_requested.emit)
+        view_all.clicked.connect(self.view_reminder_center_requested.emit)
         self._attention_more_btn = view_all
         header.addWidget(title)
         header.addStretch(1)
@@ -358,7 +360,8 @@ class DashboardPage(QWidget):
             self._attention_layout.insertWidget(0, empty)
             return
         self._attention_count_label.setText(f"共 {total} 项")
-        self._attention_more_btn.setVisible(total > len(items))
+        # 首页只显示前几项；完整列表在提醒中心，入口常驻（v1.1.1）
+        self._attention_more_btn.setVisible(True)
         for index, item in enumerate(items):
             self._attention_layout.insertWidget(
                 index, self._make_attention_row(item)

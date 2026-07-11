@@ -62,7 +62,7 @@ def test_window_title_and_brand_labels(qapp, service, goal_service):
 
 
 def test_internal_brand_constants():
-    assert app_package.__version__ == "1.1.0"
+    assert app_package.__version__ == "1.1.1"
     assert paths.APP_DIR_NAME == "Aure_Schedule"
     assert paths.DATABASE_FILE_NAME == "aure_schedule.db"
     assert logger_module.LOGGER_NAME == "aure_schedule"

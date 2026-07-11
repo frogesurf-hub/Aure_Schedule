@@ -329,8 +329,10 @@ def test_overview_plan_column_summaries(qapp, service):
 
 def test_main_window_calendar_page_wired(qapp, service, goal_service,
                                          dependency_service):
+    from app.ui.main_window import NAV_CALENDAR
+
     window = MainWindow(service, goal_service, dependency_service)
-    window._nav.setCurrentRow(2)
+    window._nav.setCurrentRow(NAV_CALENDAR)
     assert window._stack.currentWidget() is window._calendar
     assert isinstance(window._stack.currentWidget(), CalendarPlanningPage)
     window.close()

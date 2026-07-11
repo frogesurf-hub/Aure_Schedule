@@ -433,7 +433,9 @@ def test_overview_manage_button_navigates_to_recurring_page(
     window, _items, _nav = _make_window(
         qapp, service, goal_service, dependency_service, recurring_service
     )
-    window._nav.setCurrentRow(1)  # 任务总览
+    from app.ui.main_window import NAV_OVERVIEW
+
+    window._nav.setCurrentRow(NAV_OVERVIEW)  # 任务总览
     window._overview.manage_recurring_requested.emit()
     assert isinstance(window._stack.currentWidget(), RecurringTasksPage)
     window.close()

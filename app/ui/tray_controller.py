@@ -101,6 +101,8 @@ class TrayController(QObject):
         self._settings = settings_store
         self._tray: QSystemTrayIcon | None = None
         self._menu: QMenu | None = None
+        # v1.1.1：最近一条可点击通知的目标分类（messageClicked 无 payload）
+        self._last_notification_target: str | None = None
         if available is None:
             available = QSystemTrayIcon.isSystemTrayAvailable()
         if not available:
@@ -124,6 +126,10 @@ class TrayController(QObject):
 
         self._show_action = menu.addAction("显示主窗口")
         self._show_action.triggered.connect(self._on_show_window)
+        self._reminder_center_action = menu.addAction("打开提醒中心")
+        self._reminder_center_action.triggered.connect(
+            self._on_open_reminder_center
+        )
         self._today_action = menu.addAction("打开今日计划")
         self._today_action.triggered.connect(self._on_open_today)
         self._overview_action = menu.addAction("打开任务总览")
@@ -139,6 +145,7 @@ class TrayController(QObject):
 
         self._tray.setContextMenu(menu)
         self._tray.activated.connect(self._on_activated)
+        self._tray.messageClicked.connect(self._on_message_clicked)
         self._sync_pause_action()
         self._tray.show()
 
@@ -153,6 +160,9 @@ class TrayController(QObject):
 
     def _on_show_window(self) -> None:
         self._window.show_from_tray()
+
+    def _on_open_reminder_center(self) -> None:
+        self._window.open_reminder_center()
 
     def _on_open_today(self) -> None:
         self._window.open_today_plan()
@@ -210,13 +220,41 @@ class TrayController(QObject):
         """托盘气泡（首次隐藏提示 / 原生通知失败的后备渠道）。
 
         返回是否已实际交给托盘显示，供通知降级链判断是否继续回退。
+        非跳转类通知会清空点击上下文：点击只恢复主窗口。
         """
         if self._tray is None:
             return False
+        self._last_notification_target = None
         self._tray.showMessage(
             title, body, QSystemTrayIcon.MessageIcon.Information, 6000
         )
         return True
+
+    def show_actionable_message(
+        self, title: str, body: str, category: str
+    ) -> bool:
+        """可点击汇总提醒（v1.1.1）：点击进入提醒中心对应分类。
+
+        QSystemTrayIcon.messageClicked 没有 payload，这里记录最近一条
+        通知的目标分类；连续通知时后一条覆盖前一条（与气泡的
+        视觉顶替行为一致）。
+        """
+        if self._tray is None:
+            return False
+        self._last_notification_target = str(category) if category else None
+        self._tray.showMessage(
+            title, body, QSystemTrayIcon.MessageIcon.Information, 6000
+        )
+        return True
+
+    def _on_message_clicked(self) -> None:
+        """托盘通知被点击：恢复主窗口并进入提醒中心。
+
+        无上下文（异常情况 / 提示类气泡）默认进入“全部关注”。
+        """
+        target = self._last_notification_target or "all"
+        logger.info("托盘通知被点击（目标分类 %s）", target)
+        self._window.open_reminder_center(target)
 
     def hide(self) -> None:
         if self._tray is not None:
