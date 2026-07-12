@@ -10,6 +10,7 @@ from datetime import date
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QComboBox,
     QHBoxLayout,
     QHeaderView,
@@ -33,6 +34,7 @@ from app.models.recurrence import (
 )
 from app.services.recurring_task_service import RecurringTaskService
 from app.services.task_service import TaskService, TaskServiceError
+from app.ui.dialogs.recurring_delete_dialog import RecurringDeleteDialog
 from app.ui.dialogs.recent_instances_dialog import RecentInstancesDialog
 from app.ui.dialogs.recurrence_rule_dialog import RecurrenceRuleDialog
 from app.ui.scaling import UiScaleManager, spx
@@ -80,6 +82,7 @@ class RecurringTasksPage(QWidget):
     """周期任务管理页；规则变化后发 rules_changed。"""
 
     rules_changed = Signal()
+    delete_succeeded = Signal(str)
     go_to_calendar = Signal(object)   # date
 
     def __init__(
@@ -178,9 +181,17 @@ class RecurringTasksPage(QWidget):
         )
         self._instances_btn = QPushButton("查看近期实例")
         self._instances_btn.clicked.connect(self._on_show_instances)
+        self._delete_btn = QPushButton("永久删除")
+        self._delete_btn.setObjectName("permanentDeleteButton")
+        self._delete_btn.setProperty("buttonStyle", "danger")
+        self._delete_btn.setDefault(False)
+        self._delete_btn.setAutoDefault(False)
+        self._delete_btn.clicked.connect(self._on_permanent_delete)
+
         for button in (
             self._edit_btn, self._pause_btn, self._resume_btn,
             self._archive_btn, self._restore_btn, self._instances_btn,
+            self._delete_btn,
         ):
             button.setEnabled(False)
             actions.addWidget(button)
@@ -313,12 +324,14 @@ class RecurringTasksPage(QWidget):
             for button in (
                 self._edit_btn, self._pause_btn, self._resume_btn,
                 self._archive_btn, self._restore_btn, self._instances_btn,
+                self._delete_btn,
             ):
                 button.setEnabled(False)
             return
         status = rule.status
         self._instances_btn.setEnabled(True)
         self._edit_btn.setEnabled(status is not RecurrenceStatus.ARCHIVED)
+        self._delete_btn.setEnabled(True)
         self._pause_btn.setEnabled(status is RecurrenceStatus.ACTIVE)
         self._resume_btn.setEnabled(status is RecurrenceStatus.PAUSED)
         self._archive_btn.setEnabled(status is not RecurrenceStatus.ARCHIVED)
@@ -369,6 +382,43 @@ class RecurringTasksPage(QWidget):
         if dialog.exec() == RecurrenceRuleDialog.DialogCode.Accepted:
             self.refresh()
             self.rules_changed.emit()
+
+    def _on_permanent_delete(self) -> None:
+        rule = self._selected_rule()
+        if rule is None:
+            return
+        try:
+            preview = self._recurring.preview_delete_rule(rule.id)
+        except (TaskServiceError, DatabaseError) as exc:
+            QMessageBox.warning(self, "无法生成删除预览", str(exc))
+            return
+
+        dialog = RecurringDeleteDialog(preview, parent=self)
+        if dialog.exec() != RecurringDeleteDialog.DialogCode.Accepted:
+            return
+
+        self._delete_btn.setEnabled(False)
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        QApplication.processEvents()
+        try:
+            result = self._recurring.delete_rule_permanently(rule.id)
+        except (TaskServiceError, DatabaseError) as exc:
+            QMessageBox.warning(
+                self,
+                "永久删除失败",
+                f"{exc}\n\n数据未被部分删除；如已生成安全备份，备份会保留。",
+            )
+            self._update_buttons()
+            return
+        finally:
+            QApplication.restoreOverrideCursor()
+
+        self.refresh()
+        self.rules_changed.emit()
+        self.delete_succeeded.emit(
+            f"已永久删除周期任务及 {result.deleted_instances} 个实例。"
+            f" 删除前备份已保存：{result.backup_path}"
+        )
 
     def _on_show_instances(self) -> None:
         rule = self._selected_rule()

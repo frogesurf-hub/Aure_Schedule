@@ -235,3 +235,74 @@ class RecurrenceRuleRepository:
             (start.isoformat(), end.isoformat()),
         )
         return int(row["n"]) if row is not None else 0
+
+    # ---------- 永久删除 ----------
+
+    def delete_preview_related_counts(self, rule_id: int) -> dict[str, int]:
+        """一次查询返回永久删除预览所需的关联统计，避免逐实例查询。"""
+        row = self._db.query_one(
+            """
+            SELECT
+                (
+                    SELECT COUNT(*) FROM recurrence_exceptions
+                    WHERE rule_id = ?
+                ) AS skip_exceptions,
+                (
+                    SELECT COUNT(*) FROM recurrence_rule_goal_links
+                    WHERE rule_id = ?
+                ) AS linked_goals,
+                (
+                    SELECT COUNT(*) FROM tasks AS t
+                    WHERE t.recurrence_rule_id = ?
+                      AND EXISTS (
+                          SELECT 1 FROM task_dependencies AS d
+                          WHERE d.predecessor_task_id = t.id
+                             OR d.successor_task_id = t.id
+                      )
+                ) AS dependency_instances,
+                (
+                    SELECT COUNT(*) FROM tasks AS t
+                    WHERE t.recurrence_rule_id = ?
+                      AND EXISTS (
+                          SELECT 1 FROM task_reflections AS r
+                          WHERE r.task_id = t.id
+                      )
+                ) AS reflection_instances
+            """,
+            (rule_id, rule_id, rule_id, rule_id),
+        )
+        if row is None:
+            return {
+                "skip_exceptions": 0,
+                "linked_goals": 0,
+                "dependency_instances": 0,
+                "reflection_instances": 0,
+            }
+        return {
+            key: int(row[key])
+            for key in (
+                "skip_exceptions",
+                "linked_goals",
+                "dependency_instances",
+                "reflection_instances",
+            )
+        }
+
+    def delete_permanently(self, rule_id: int) -> int | None:
+        """原子删除规则与全部实例；返回实例数，规则不存在时返回 None。
+
+        tasks.recurrence_rule_id 是 v0.6 通过 ALTER TABLE 增加的普通列，
+        因此先显式删除实例。实例的目标、依赖、提醒、复盘、延期和逾期记录
+        由既有 tasks 外键级联清理；随后删除规则，其例外与目标关联级联清理。
+        """
+        with self._db.transaction() as conn:
+            exists = conn.execute(
+                "SELECT 1 FROM recurrence_rules WHERE id = ?", (rule_id,)
+            ).fetchone()
+            if exists is None:
+                return None
+            instances = conn.execute(
+                "DELETE FROM tasks WHERE recurrence_rule_id = ?", (rule_id,)
+            ).rowcount
+            conn.execute("DELETE FROM recurrence_rules WHERE id = ?", (rule_id,))
+            return int(instances)

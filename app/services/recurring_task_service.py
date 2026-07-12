@@ -8,7 +8,9 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
+from pathlib import Path
 
 from app.database.repositories.recurrence_repository import (
     RecurrenceRuleRepository,
@@ -30,7 +32,8 @@ from app.models.task import (
     Task,
     TaskStatus,
 )
-from app.services.task_service import TaskValidationError
+from app.services.backup_service import BackupError, BackupService
+from app.services.task_service import TaskServiceError, TaskValidationError
 from app.utils.logger import get_logger
 
 logger = get_logger("services.recurring_task_service")
@@ -41,6 +44,77 @@ GENERATION_HORIZON_DAYS = 30
 class RecurrenceRuleNotFoundError(TaskValidationError):
     def __init__(self, message: str = "周期规则不存在，可能已被删除。"):
         super().__init__(message)
+
+
+class RecurringDeleteError(TaskServiceError):
+    """永久删除在备份或数据库阶段失败。"""
+
+
+@dataclass(frozen=True)
+class RecurringDeletePreview:
+    rule_id: int
+    title: str
+    recurrence_type: RecurrenceType
+    status: RecurrenceStatus
+    start_date: date
+    end_date: date | None
+    total_instances: int
+    completed_instances: int
+    incomplete_instances: int
+    overdue_instances: int
+    delayed_instances: int
+    override_instances: int
+    skip_exceptions: int
+    linked_goals: int
+    dependency_instances: int
+    reflection_instances: int
+
+    @property
+    def instance_count(self) -> int:
+        return self.total_instances
+
+    @property
+    def completed_count(self) -> int:
+        return self.completed_instances
+
+    @property
+    def incomplete_count(self) -> int:
+        return self.incomplete_instances
+
+    @property
+    def overdue_count(self) -> int:
+        return self.overdue_instances
+
+    @property
+    def delayed_count(self) -> int:
+        return self.delayed_instances
+
+    @property
+    def override_count(self) -> int:
+        return self.override_instances
+
+    @property
+    def skip_count(self) -> int:
+        return self.skip_exceptions
+
+    @property
+    def goal_count(self) -> int:
+        return self.linked_goals
+
+    @property
+    def dependency_count(self) -> int:
+        return self.dependency_instances
+
+    @property
+    def reflection_count(self) -> int:
+        return self.reflection_instances
+
+
+@dataclass(frozen=True)
+class RecurringDeleteResult:
+    rule_id: int
+    deleted_instances: int
+    backup_path: Path
 
 
 def _system_now() -> datetime:
@@ -148,10 +222,12 @@ class RecurringTaskService:
         rule_repository: RecurrenceRuleRepository,
         task_repository: TaskRepository,
         clock: Callable[[], datetime] | None = None,
+        backup_service: BackupService | None = None,
     ):
         self._rules = rule_repository
         self._tasks = task_repository
         self._clock = clock or _system_now
+        self._backup = backup_service
 
     def _now(self, supplied: datetime | None = None) -> datetime:
         value = supplied if supplied is not None else self._clock()
@@ -324,6 +400,83 @@ class RecurringTaskService:
     def restore_rule(self, rule_id: int, now=None) -> RecurrenceRule:
         """恢复归档为进行中，并从今天起补充未来 30 天。"""
         return self.resume_rule(rule_id, now=now)
+
+    # ---------- 永久删除 ----------
+
+    def preview_delete_rule(
+        self, rule_id: int, now: datetime | None = None
+    ) -> RecurringDeletePreview:
+        """预览永久删除影响范围；只读，不改变任何数据。"""
+        rule = self._must_get(rule_id)
+        current = self._now(now)
+        instances = self._tasks.list_by_rule(rule_id)
+        completed = sum(task.is_completed for task in instances)
+        related = self._rules.delete_preview_related_counts(rule_id)
+        return RecurringDeletePreview(
+            rule_id=rule.id,
+            title=rule.title,
+            recurrence_type=rule.recurrence_type,
+            status=rule.status,
+            start_date=rule.start_date,
+            end_date=rule.end_date,
+            total_instances=len(instances),
+            completed_instances=completed,
+            incomplete_instances=len(instances) - completed,
+            overdue_instances=sum(
+                task.is_overdue(current) for task in instances
+            ),
+            delayed_instances=sum(
+                task.has_been_delayed for task in instances
+            ),
+            override_instances=sum(
+                task.is_recurrence_override for task in instances
+            ),
+            **related,
+        )
+
+    def delete_rule_permanently(self, rule_id: int) -> RecurringDeleteResult:
+        """先创建安全备份，再在单一数据库事务中永久删除规则及其实例。"""
+        self._must_get(rule_id)
+        if self._backup is None:
+            raise RecurringDeleteError(
+                "未配置安全备份服务，已阻止永久删除。"
+            )
+        try:
+            backup_path = self._backup.create_backup(
+                kind="pre_recurring_rule_delete"
+            )
+        except BackupError as exc:
+            logger.warning(
+                "周期规则 #%s 永久删除前备份失败；删除已阻止",
+                rule_id,
+            )
+            raise RecurringDeleteError(
+                f"创建安全备份失败，未删除任何数据：{exc}"
+            ) from exc
+
+        try:
+            deleted = self._rules.delete_permanently(rule_id)
+            if deleted is None:
+                raise RecurrenceRuleNotFoundError()
+        except Exception:
+            logger.exception(
+                "周期规则 #%s 永久删除失败；数据库已回滚，备份保留于 %s",
+                rule_id,
+                backup_path,
+            )
+            raise
+
+        logger.info(
+            "永久删除周期规则 #%s 及 %s 个实例；删除前备份: %s",
+            rule_id,
+            deleted,
+            backup_path,
+        )
+        return RecurringDeleteResult(
+            rule_id=rule_id,
+            deleted_instances=deleted,
+            backup_path=Path(backup_path),
+        )
 
     # ---------- 实例生成（幂等） ----------
 

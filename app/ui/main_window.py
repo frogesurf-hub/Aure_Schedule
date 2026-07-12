@@ -264,6 +264,11 @@ class MainWindow(QMainWindow):
         if recurring_service is not None:
             # 周期规则变化后刷新其它页面；近期实例“前往日历”跳转
             self._recurring_page.rules_changed.connect(self._on_rules_changed)
+            self._recurring_page.delete_succeeded.connect(
+                lambda body: self._toast_host.show_toast(
+                    "永久删除完成", body, "soon"
+                )
+            )
             self._recurring_page.go_to_calendar.connect(self._on_go_to_calendar)
         # 提醒调度器与设置页开关 / 测试提醒
         if reminder_service is not None and settings_store is not None:
@@ -598,9 +603,11 @@ class MainWindow(QMainWindow):
         """周期规则变化后刷新受影响的其它页面（不动日历未来实例语义）。"""
         for page in (
             self._dashboard, self._overview, self._calendar,
-            self._reminder_center,
+            self._reminder_center, self._goal_center,
+            self._weekly_page, self._repentance_page,
         ):
             page.refresh()
+        self._update_reminder_badge()
 
     def _on_calendar_tasks_changed(self) -> None:
         """日历拖动改期后刷新任务总览与首页（日历自身已刷新）。"""

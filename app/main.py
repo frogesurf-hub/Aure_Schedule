@@ -94,10 +94,12 @@ def main() -> int:
         dependency_service = TaskDependencyService(
             dependency_repository, task_repository
         )
-        recurring_service = RecurringTaskService(
-            RecurrenceRuleRepository(db), task_repository
-        )
         settings_store = SettingsStore()
+        backup_service = BackupService(db, settings_store)
+        recurring_service = RecurringTaskService(
+            RecurrenceRuleRepository(db), task_repository,
+            backup_service=backup_service,
+        )
         reminder_service = ReminderService(
             service, ReminderRepository(db),
             dependency_service=dependency_service,
@@ -114,7 +116,6 @@ def main() -> int:
         reflection_service = ReflectionService(
             service, task_repository, reflection_repository
         )
-        backup_service = BackupService(db, settings_store)
         restore_service = RestoreService(db, settings_store, backup_service)
         schema_version = get_current_version(db)
         # 启动健康检查：目录已由 ensure_directories 创建；
