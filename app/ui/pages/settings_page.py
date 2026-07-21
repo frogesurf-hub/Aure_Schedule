@@ -5,7 +5,7 @@
 """
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QFileDialog,
@@ -21,6 +21,11 @@ from PySide6.QtWidgets import (
 
 from app.config.paths import get_logs_dir, get_user_data_dir
 from app.config.settings import SettingsStore
+from app.services.startup_service import (
+    StartupServiceError,
+    StartupStatus,
+)
+from app.ui.dialogs.taxonomy_manager_dialog import TaxonomyManagerDialog
 from app.services.backup_service import BackupError
 from app.ui.dialogs.about_dialog import AboutDialog, open_directory
 from app.ui.scaling import UiScaleManager, spx
@@ -61,6 +66,7 @@ class SettingsPage(QWidget):
     reopen_onboarding_requested = Signal()
     # v1.2：减少界面动效
     reduce_motion_changed = Signal(bool)
+    taxonomy_changed = Signal()
 
     def __init__(
         self,
@@ -70,6 +76,8 @@ class SettingsPage(QWidget):
         backup_service=None,
         restore_service=None,
         schema_version: int | None = None,
+        startup_service=None,
+        taxonomy_service=None,
     ):
         super().__init__(parent)
         self._settings = settings_store
@@ -77,6 +85,8 @@ class SettingsPage(QWidget):
         self._backup_service = backup_service
         self._restore_service = restore_service
         self._schema_version = schema_version
+        self._startup_service = startup_service
+        self._taxonomy_service = taxonomy_service
         self._build_ui()
         self.refresh()
 
@@ -109,6 +119,8 @@ class SettingsPage(QWidget):
         body.addWidget(self._build_appearance_card())
         body.addWidget(self._build_reminder_card())
         body.addWidget(self._build_tray_card())
+        if self._taxonomy_service is not None:
+            body.addWidget(self._build_taxonomy_card())
         if self._backup_service is not None:
             body.addWidget(self._build_data_card())
         body.addWidget(self._build_app_card())
@@ -194,6 +206,18 @@ class SettingsPage(QWidget):
         )
         box.addWidget(self._close_to_tray_check)
 
+        self._startup_check = QCheckBox(
+            "\u5f00\u673a\u81ea\u52a8\u542f\u52a8 Aure_Schedule"
+        )
+        self._startup_check.setEnabled(self._startup_service is not None)
+        self._startup_check.toggled.connect(self._on_startup_toggled)
+        box.addWidget(self._startup_check)
+        self._startup_hint = QLabel("")
+        self._startup_hint.setObjectName("faintLabel")
+        self._startup_hint.setWordWrap(True)
+        self._startup_hint.setVisible(True)
+        box.addWidget(self._startup_hint)
+
         limit_hint = QLabel(_TRAY_LIMIT_HINT)
         limit_hint.setObjectName("mutedLabel")
         limit_hint.setWordWrap(True)
@@ -270,6 +294,23 @@ class SettingsPage(QWidget):
         box.addWidget(recent_container)
         return card
 
+    def _build_taxonomy_card(self) -> QFrame:
+        card, box = self._card("分类与标签")
+        hint = QLabel(
+            "集中创建、重命名和删除分类与标签；删除不会移除任务或目标。"
+        )
+        hint.setObjectName("mutedLabel")
+        hint.setWordWrap(True)
+        box.addWidget(hint)
+        row = QHBoxLayout()
+        manage_btn = QPushButton("管理分类与标签……")
+        manage_btn.setObjectName("manageTaxonomyButton")
+        manage_btn.clicked.connect(self._on_manage_taxonomy)
+        row.addWidget(manage_btn)
+        row.addStretch(1)
+        box.addLayout(row)
+        return card
+
     def _build_app_card(self) -> QFrame:
         card, box = self._card("应用")
         onboarding_row = QHBoxLayout()
@@ -302,6 +343,7 @@ class SettingsPage(QWidget):
             if self._settings.get_onboarding_completed()
             else "首次启动引导：未完成"
         )
+        self._sync_startup_state()
         if self._backup_service is None:
             return
         status_parts = []
@@ -376,6 +418,58 @@ class SettingsPage(QWidget):
         self._close_to_tray_check.setEnabled(available)
         self._reset_tray_hint_btn.setEnabled(available)
 
+    def _sync_startup_state(self) -> None:
+        """Refresh the checkbox from the real Windows registry state."""
+        if self._startup_service is None:
+            blocker = QSignalBlocker(self._startup_check)
+            self._startup_check.setChecked(False)
+            del blocker
+            self._startup_check.setEnabled(False)
+            self._startup_hint.setText(
+                "\u5f53\u524d\u73af\u5883\u4e0d\u652f\u6301 Windows "
+                "\u5f00\u673a\u81ea\u52a8\u542f\u52a8\u3002"
+            )
+            return
+        try:
+            status = self._startup_service.get_status()
+        except StartupServiceError as exc:
+            blocker = QSignalBlocker(self._startup_check)
+            self._startup_check.setChecked(False)
+            del blocker
+            self._startup_check.setEnabled(False)
+            self._startup_hint.setText(str(exc))
+            return
+
+        blocker = QSignalBlocker(self._startup_check)
+        self._startup_check.setChecked(status is StartupStatus.ENABLED)
+        del blocker
+        self._startup_check.setEnabled(True)
+        if status is StartupStatus.STALE:
+            self._startup_hint.setText(
+                "\u68c0\u6d4b\u5230\u65e7\u542f\u52a8\u8def\u5f84\uff0c"
+                "\u8bf7\u91cd\u65b0\u52fe\u9009\u4ee5\u66f4\u65b0\u3002"
+            )
+        elif status is StartupStatus.ENABLED:
+            self._startup_hint.setText(
+                "\u5df2\u4e0e Windows \u5f53\u524d\u542f\u52a8\u9879\u540c\u6b65\u3002"
+            )
+        else:
+            self._startup_hint.setText(
+                "\u5f53\u524d\u672a\u8bbe\u7f6e\u5f00\u673a\u81ea\u52a8\u542f\u52a8\u3002"
+            )
+
+    def _on_startup_toggled(self, checked: bool) -> None:
+        if self._startup_service is None:
+            return
+        try:
+            if checked:
+                self._startup_service.enable()
+            else:
+                self._startup_service.disable()
+        except StartupServiceError as exc:
+            QMessageBox.warning(self, "\u8bbe\u7f6e\u5931\u8d25", str(exc))
+        self._sync_startup_state()
+
     def _on_reset_tray_hint(self) -> None:
         self._settings.set_tray_close_hint_shown(False)
         self._tray_hint_feedback.setText("已重置，下次最小化到托盘时会再次提示。")
@@ -444,6 +538,13 @@ class SettingsPage(QWidget):
 
     def _on_about(self) -> None:
         AboutDialog(self._schema_version, parent=self).exec()
+
+    def _on_manage_taxonomy(self) -> None:
+        if self._taxonomy_service is None:
+            return
+        dialog = TaxonomyManagerDialog(self._taxonomy_service, parent=self)
+        dialog.taxonomy_changed.connect(self.taxonomy_changed.emit)
+        dialog.exec()
 
     def apply_ui_scale(self) -> None:
         self._title_rule.apply_ui_scale()

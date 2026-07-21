@@ -42,7 +42,15 @@ from app.services.task_service import (
     TaskServiceError,
     TaskValidationError,
 )
+from app.services.taxonomy_service import TaxonomyError
 from app.ui.scaling import spx
+from app.ui.widgets.taxonomy_controls import (
+    TagListWidget,
+    TaxonomyFilterBar,
+    category_badge_text,
+    configure_category_combo,
+    tag_badges_text,
+)
 from app.ui.widgets.time_edit import OptionalTimeEdit
 from app.utils.dates import WEEKDAY_LABELS
 
@@ -67,10 +75,24 @@ class RecurrenceRuleDialog(QDialog):
         self._recurring = recurring_service
         self._service = task_service
         self._rule = rule
+        self._taxonomy = (
+            getattr(recurring_service, "taxonomy", None)
+            or getattr(task_service, "taxonomy", None)
+        )
+        self._taxonomy_available = False
+        self._taxonomy_categories = []
+        self._taxonomy_tags = []
+        self._category_names: dict[int, str] = {}
+        self._tag_names: dict[int, str] = {}
+        self._goal_items: dict[int, tuple[object, QListWidgetItem]] = {}
+        self._goal_empty_item: QListWidgetItem | None = None
+        self._original_category_id = getattr(rule, "category_id", None)
+        self._original_tag_ids = tuple(getattr(rule, "tag_ids", ()) or ())
         self.setWindowTitle("编辑周期任务" if rule else "新建周期任务")
         self.setModal(True)
         self.setMinimumWidth(spx(520))
         self._build_ui()
+        self._load_taxonomy_options(rule)
         self._load_goal_options(rule)
         if rule is not None:
             self._load_rule(rule)
@@ -144,6 +166,29 @@ class RecurrenceRuleDialog(QDialog):
         form.addRow("结束日期", end_row)
         layout.addLayout(form)
 
+        taxonomy_group = QGroupBox("分类与标签")
+        taxonomy_form = QFormLayout(taxonomy_group)
+        taxonomy_form.setHorizontalSpacing(spx(10))
+        taxonomy_form.setVerticalSpacing(spx(8))
+        self._category_combo = QComboBox()
+        self._category_combo.setObjectName("recurrenceCategoryCombo")
+        configure_category_combo(self._category_combo)
+        taxonomy_form.addRow("主分类（单选）", self._category_combo)
+        self._tag_list = TagListWidget()
+        self._tag_list.setObjectName("recurrenceTagList")
+        self._tag_list.setAlternatingRowColors(True)
+        self._tag_list.setMinimumHeight(spx(92))
+        self._tag_list.setMaximumHeight(spx(132))
+        taxonomy_form.addRow("标签（可多选）", self._tag_list)
+        taxonomy_hint = QLabel(
+            "分类与标签会复制到新生成的任务实例；未选择时为“未分类”。"
+        )
+        taxonomy_hint.setObjectName("mutedLabel")
+        taxonomy_hint.setWordWrap(True)
+        taxonomy_form.addRow(taxonomy_hint)
+        taxonomy_group.setVisible(self._taxonomy is not None)
+        layout.addWidget(taxonomy_group)
+
         # ----- 重复规则 -----
         repeat_group = QGroupBox("重复规则")
         repeat_box = QVBoxLayout(repeat_group)
@@ -178,6 +223,25 @@ class RecurrenceRuleDialog(QDialog):
             days_row.addWidget(check)
         days_row.addStretch(1)
         weekly_box.addLayout(days_row)
+
+        shortcuts_row = QHBoxLayout()
+        shortcuts_row.setSpacing(6)
+        shortcuts_row.addWidget(QLabel("\u5feb\u6377\u9009\u62e9"))
+        for text, days, object_name in (
+            ("\u5de5\u4f5c\u65e5", range(5), "weeklyWeekdaysButton"),
+            ("\u5468\u672b", range(5, 7), "weeklyWeekendButton"),
+            ("\u5168\u9009", range(7), "weeklyAllButton"),
+            ("\u6e05\u7a7a", (), "weeklyClearButton"),
+        ):
+            button = QPushButton(text)
+            button.setObjectName(object_name)
+            button.clicked.connect(
+                lambda _checked=False, values=tuple(days):
+                self.set_weekly_days(values)
+            )
+            shortcuts_row.addWidget(button)
+        shortcuts_row.addStretch(1)
+        weekly_box.addLayout(shortcuts_row)
         weekly_hint = QLabel("至少选择一个星期。")
         weekly_hint.setObjectName("mutedLabel")
         weekly_box.addWidget(weekly_hint)
@@ -260,9 +324,14 @@ class RecurrenceRuleDialog(QDialog):
         goals_hint = QLabel("可多选；生成实例时会复制这些目标关联。")
         goals_hint.setObjectName("mutedLabel")
         goals_layout.addWidget(goals_hint)
+        self._goal_filter = TaxonomyFilterBar()
+        self._goal_filter.setObjectName("recurrenceGoalFilterBar")
+        self._goal_filter.filters_changed.connect(self._apply_goal_filters)
+        goals_layout.addWidget(self._goal_filter)
         self._goal_list = QListWidget()
         self._goal_list.setObjectName("taskGoalList")
-        self._goal_list.setMaximumHeight(spx(110))
+        self._goal_list.setMinimumHeight(spx(168))
+        self._goal_list.setMaximumHeight(spx(238))
         self._goal_list.setAlternatingRowColors(True)
         goals_layout.addWidget(self._goal_list)
         dependency_hint = QLabel(
@@ -305,30 +374,208 @@ class RecurrenceRuleDialog(QDialog):
     def _on_type_changed(self) -> None:
         self._repeat_stack.setCurrentIndex(self._type_combo.currentIndex())
 
-    def _load_goal_options(self, rule: RecurrenceRule | None) -> None:
-        selected = (
-            set(self._recurring.list_goal_ids(rule.id))
-            if rule is not None else set()
-        )
-        goals = self._service.list_linkable_goals()
-        if not goals:
-            item = QListWidgetItem("暂无目标（可先到目标中心创建）")
-            item.setFlags(Qt.ItemFlag.NoItemFlags)
-            self._goal_list.addItem(item)
+    def _load_taxonomy_options(
+        self,
+        rule: RecurrenceRule | None,
+        *,
+        selection: tuple[int | None, tuple[int, ...]] | None = None,
+    ) -> None:
+        self._taxonomy_available = False
+        self._category_combo.setEnabled(True)
+        self._tag_list.setEnabled(True)
+        self._category_combo.clear()
+        self._category_combo.addItem("未分类", None)
+        self._tag_list.clear()
+        if self._taxonomy is None:
+            self._taxonomy_categories = []
+            self._taxonomy_tags = []
+            self._goal_filter.set_options((), ())
             return
-        for goal in goals:
-            text = (
-                f"{GOAL_TYPE_LABELS[goal.goal_type]} · {goal.title}  "
-                f"[{GOAL_STATUS_LABELS[goal.status]} · {goal.progress}%]"
+        try:
+            self._taxonomy_categories = list(
+                self._taxonomy.list_categories()
             )
-            item = QListWidgetItem(text)
-            item.setData(Qt.ItemDataRole.UserRole, goal.id)
+            self._taxonomy_tags = list(self._taxonomy.list_tags())
+        except (TaxonomyError, DatabaseError) as exc:
+            self._taxonomy_categories = []
+            self._taxonomy_tags = []
+            self._category_combo.setEnabled(False)
+            self._tag_list.setEnabled(False)
+            item = QListWidgetItem(f"分类与标签加载失败：{exc}")
+            item.setFlags(Qt.ItemFlag.NoItemFlags)
+            self._tag_list.addItem(item)
+            self._goal_filter.set_options((), ())
+            return
+
+        self._taxonomy_available = True
+        self._category_names = {
+            int(category.id): category.name
+            for category in self._taxonomy_categories
+        }
+        self._tag_names = {
+            int(tag.id): tag.name for tag in self._taxonomy_tags
+        }
+        self._goal_filter.set_options(
+            self._taxonomy_categories, self._taxonomy_tags
+        )
+        for category in self._taxonomy_categories:
+            self._category_combo.addItem(category.name, int(category.id))
+        if selection is None:
+            selected_category = getattr(rule, "category_id", None)
+            selected_tags = set(getattr(rule, "tag_ids", ()) or ())
+        else:
+            selected_category, tag_ids = selection
+            selected_tags = set(tag_ids)
+        index = self._category_combo.findData(selected_category)
+        self._category_combo.setCurrentIndex(index if index >= 0 else 0)
+
+        if not self._taxonomy_tags:
+            item = QListWidgetItem("暂无标签（可在设置中创建）")
+            item.setFlags(Qt.ItemFlag.NoItemFlags)
+            self._tag_list.addItem(item)
+            return
+        for tag in self._taxonomy_tags:
+            item = QListWidgetItem(tag.name)
+            item.setData(Qt.ItemDataRole.UserRole, int(tag.id))
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             item.setCheckState(
-                Qt.CheckState.Checked if goal.id in selected
+                Qt.CheckState.Checked
+                if int(tag.id) in selected_tags
                 else Qt.CheckState.Unchecked
             )
+            self._tag_list.addItem(item)
+
+    def refresh_taxonomy(self) -> None:
+        """Reload choices and clear deleted assignments and filters."""
+        category_id = self.selected_category_id()
+        tag_ids = self.selected_tag_ids()
+        goal_ids = self.selected_goal_ids()
+        self._original_category_id = category_id
+        self._original_tag_ids = tag_ids
+        self._load_taxonomy_options(
+            self._rule, selection=(category_id, tag_ids)
+        )
+        self._load_goal_options(self._rule, selected_ids=goal_ids)
+        if self._taxonomy_available:
+            self._original_category_id = self.selected_category_id()
+            self._original_tag_ids = self.selected_tag_ids()
+    def selected_category_id(self) -> int | None:
+        if not self._taxonomy_available:
+            return self._original_category_id
+        value = self._category_combo.currentData()
+        return None if value is None else int(value)
+
+    def selected_tag_ids(self) -> tuple[int, ...]:
+        if not self._taxonomy_available:
+            return self._original_tag_ids
+        return tuple(
+            int(self._tag_list.item(index).data(Qt.ItemDataRole.UserRole))
+            for index in range(self._tag_list.count())
+            if self._tag_list.item(index).data(Qt.ItemDataRole.UserRole)
+            is not None
+            and self._tag_list.item(index).checkState()
+            is Qt.CheckState.Checked
+        )
+
+    @staticmethod
+    def _entity_taxonomy(entity) -> tuple[int | None, set[int]]:
+        category_id = getattr(entity, "category_id", None)
+        tag_ids = {
+            int(tag_id) for tag_id in (getattr(entity, "tag_ids", ()) or ())
+        }
+        return category_id, tag_ids
+
+    def _matches_goal_filter(self, goal) -> bool:
+        category_id, tag_ids = self._entity_taxonomy(goal)
+        category_filter = self._goal_filter.category_filter
+        if category_filter == 0 and category_id is not None:
+            return False
+        if category_filter not in (None, 0) and category_id != category_filter:
+            return False
+        selected_tags = self._goal_filter.selected_tag_ids
+        if selected_tags and selected_tags.isdisjoint(tag_ids):
+            return False
+        keyword = self._goal_filter.keyword.casefold()
+        if not keyword:
+            return True
+        values = [
+            str(getattr(goal, "title", "")),
+            self._category_names.get(category_id, ""),
+        ]
+        values.extend(
+            self._tag_names[tag_id]
+            for tag_id in tag_ids
+            if tag_id in self._tag_names
+        )
+        return keyword in " ".join(values).casefold()
+
+    def _taxonomy_summary(self, entity) -> str:
+        if self._taxonomy is None:
+            return ""
+        category_id, tag_ids = self._entity_taxonomy(entity)
+        parts = [category_badge_text(self._category_names.get(category_id))]
+        tag_text = tag_badges_text(
+            self._tag_names[tag_id]
+            for tag_id in sorted(tag_ids)
+            if tag_id in self._tag_names
+        )
+        if tag_text != "—":
+            parts.append(tag_text)
+        return " · ".join(parts)
+    def _load_goal_options(
+        self, rule: RecurrenceRule | None, *, selected_ids=None
+    ) -> None:
+        self._goal_list.clear()
+        self._goal_items.clear()
+        selected = (
+            set(selected_ids)
+            if selected_ids is not None
+            else (
+                set(self._recurring.list_goal_ids(rule.id))
+                if rule is not None else set()
+            )
+        )
+        for goal in self._service.list_linkable_goals():
+            metadata = self._taxonomy_summary(goal)
+            suffix = f" · {metadata}" if metadata else ""
+            text = (
+                f"{GOAL_TYPE_LABELS[goal.goal_type]} · {goal.title}  "
+                f"[{GOAL_STATUS_LABELS[goal.status]} · {goal.progress}%"
+                f"{suffix}]"
+            )
+            item = QListWidgetItem(text)
+            goal_id = int(goal.id)
+            item.setData(Qt.ItemDataRole.UserRole, goal_id)
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(
+                Qt.CheckState.Checked
+                if goal_id in selected else Qt.CheckState.Unchecked
+            )
             self._goal_list.addItem(item)
+            self._goal_items[goal_id] = (goal, item)
+        self._apply_goal_filters()
+
+    def _apply_goal_filters(self, *_args) -> None:
+        visible_count = 0
+        for goal, item in self._goal_items.values():
+            visible = self._matches_goal_filter(goal)
+            item.setHidden(not visible)
+            visible_count += int(visible)
+        if visible_count:
+            if self._goal_empty_item is not None:
+                row = self._goal_list.row(self._goal_empty_item)
+                self._goal_list.takeItem(row)
+                self._goal_empty_item = None
+            return
+        if self._goal_empty_item is None:
+            self._goal_empty_item = QListWidgetItem()
+            self._goal_empty_item.setFlags(Qt.ItemFlag.NoItemFlags)
+            self._goal_list.addItem(self._goal_empty_item)
+        self._goal_empty_item.setText(
+            "暂无目标（可先到目标中心创建）"
+            if not self._goal_items
+            else "没有符合当前组合筛选的目标。"
+        )
 
     def selected_goal_ids(self) -> list[int]:
         return [
@@ -383,6 +630,12 @@ class RecurrenceRuleDialog(QDialog):
             if check.isChecked()
         ]
 
+    def set_weekly_days(self, days) -> None:
+        """Expand a shortcut into concrete weekday indexes (Monday=0)."""
+        selected = {int(day) for day in days}
+        for index, check in enumerate(self._weekday_checks):
+            check.setChecked(index in selected)
+
     def _confirm_rule_update(self) -> bool:
         """编辑规则的影响范围确认；返回 True 表示继续保存。"""
         box = QMessageBox(self)
@@ -420,6 +673,11 @@ class RecurrenceRuleDialog(QDialog):
             ),
             goal_ids=self.selected_goal_ids(),
         )
+        if self._taxonomy is not None:
+            kwargs.update(
+                category_id=self.selected_category_id(),
+                tag_ids=self.selected_tag_ids(),
+            )
         try:
             if self._rule is None:
                 self._recurring.create_rule(**kwargs)

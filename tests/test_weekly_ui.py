@@ -201,7 +201,7 @@ def test_repentance_complete_uses_existing_logic(qapp, reflections, svc):
 def test_repentance_detail_history_and_rule_button(qapp, reflections, svc,
                                                    recurring_service):
     rule = recurring_service.create_rule("每日", "daily", TODAY,
-                                         due_time="08:00")
+                                         due_time="08:00", now=NOW)
     page = RepentancePage(reflections, svc,
                           recurring_service=recurring_service)
     # 今天 08:00 截止的实例此刻已逾期，出现在当前逾期中

@@ -32,6 +32,7 @@ from app.models.goal import (
     GoalType,
 )
 from app.services.goal_service import GoalService, GoalServiceError
+from app.services.taxonomy_service import TaxonomyError
 from app.ui.dialogs.goal_dialog import GoalDialog
 from app.ui.dialogs.linked_tasks_dialog import LinkedTasksDialog
 from app.ui.scaling import UiScaleManager, spx
@@ -42,10 +43,16 @@ from app.ui.theme import (
 )
 from app.ui.widgets.decorations import PageTitleRule
 from app.ui.widgets.scale_control import UiScaleControl
+from app.ui.widgets.taxonomy_controls import (
+    TaxonomyFilterBar,
+    category_badge_text,
+    tag_badges_text,
+)
 
 _COLUMNS = (
     "状态", "类型", "目标名称", "开始日期", "结束日期",
     "当前进度", "关联任务统计", "时间状态", "创建时间", "最后修改",
+    "分类", "标签",
 )
 
 
@@ -64,6 +71,9 @@ class GoalCenterPage(QWidget):
         self._scale_manager = scale_manager
         self._row_goals: list[Goal] = []
         self._task_stats = {}
+        self._goal_categories = {}
+        self._goal_tags = {}
+        self._taxonomy_option_signature = None
         self._descending = DEFAULT_GOAL_SORT_DESCENDING[GoalSortKey.END_DATE]
         self._build_ui()
         self.refresh()
@@ -130,6 +140,10 @@ class GoalCenterPage(QWidget):
         filters.addWidget(self._count_label)
         filters.addStretch(1)
         layout.addLayout(filters)
+
+        self._taxonomy_filters = TaxonomyFilterBar()
+        self._taxonomy_filters.filters_changed.connect(self.refresh)
+        layout.addWidget(self._taxonomy_filters)
 
         actions = QHBoxLayout()
         actions.addStretch(1)
@@ -210,21 +224,48 @@ class GoalCenterPage(QWidget):
         return GoalSortKey(self._sort_combo.currentData())
 
     def refresh(self) -> None:
+        taxonomy = getattr(self._service, "taxonomy", None)
         try:
+            categories = taxonomy.list_categories() if taxonomy is not None else ()
+            tags = taxonomy.list_tags() if taxonomy is not None else ()
+            option_signature = (
+                tuple((item.id, item.name) for item in categories),
+                tuple((item.id, item.name) for item in tags),
+            )
+            if option_signature != self._taxonomy_option_signature:
+                previous = self._taxonomy_filters.blockSignals(True)
+                try:
+                    self._taxonomy_filters.set_options(categories, tags)
+                finally:
+                    self._taxonomy_filters.blockSignals(previous)
+                self._taxonomy_option_signature = option_signature
+
             goals = self._service.list_goals(
                 goal_type=self._type_combo.currentData(),
                 status=self._status_combo.currentData(),
                 sort=self._current_sort(),
                 descending=self._descending,
+                keyword=self._taxonomy_filters.keyword,
+                category_filter=self._taxonomy_filters.category_filter,
+                tag_ids=tuple(sorted(self._taxonomy_filters.selected_tag_ids)),
             )
-        except (GoalServiceError, DatabaseError, ValueError) as exc:
+            goal_ids = tuple(goal.id for goal in goals if goal.id is not None)
+            task_stats = self._service.get_task_stats_for_goals(goal_ids)
+            if taxonomy is None:
+                category_map = {}
+                tag_map = {}
+            else:
+                category_map = taxonomy.category_map("goal", goal_ids)
+                tag_map = taxonomy.tag_map("goal", goal_ids)
+        except (GoalServiceError, TaxonomyError, DatabaseError, ValueError) as exc:
             QMessageBox.warning(self, "加载失败", str(exc))
             return
+
         self._row_goals = goals
+        self._task_stats = task_stats
+        self._goal_categories = category_map
+        self._goal_tags = tag_map
         self._table.clearSelection()
-        self._task_stats = self._service.get_task_stats_for_goals(
-            goal.id for goal in goals
-        )
         self._table.setRowCount(len(goals))
         for row, goal in enumerate(goals):
             self._fill_row(row, goal)
@@ -238,6 +279,10 @@ class GoalCenterPage(QWidget):
             f"共 {stats.total} · 完成 {stats.completed} · "
             f"未完成 {stats.pending} · 延期 {stats.delayed} · 逾期 {stats.overdue}"
         )
+        category = self._goal_categories.get(goal.id)
+        tags = self._goal_tags.get(goal.id, ())
+        category_text = category_badge_text(category.name if category else None)
+        tag_text = tag_badges_text(tag.name for tag in tags)
         values = (
             GOAL_STATUS_LABELS[goal.status],
             GOAL_TYPE_LABELS[goal.goal_type],
@@ -249,10 +294,14 @@ class GoalCenterPage(QWidget):
             goal.timeline_text(date.today()),
             goal.created_at.strftime("%Y-%m-%d %H:%M"),
             goal.updated_at.strftime("%Y-%m-%d %H:%M"),
+            category_text,
+            tag_text,
         )
         for column, text in enumerate(values):
             item = QTableWidgetItem(text)
             item.setFlags(Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled)
+            if column == 11 and tags:
+                item.setToolTip(tag_text)
             if goal.is_completed:
                 item.setForeground(QColor(COLOR_TEXT_COMPLETED))
             elif goal.is_archived:

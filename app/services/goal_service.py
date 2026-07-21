@@ -11,9 +11,11 @@ from app.database.repositories.task_goal_link_repository import (
 from app.models.goal import Goal, GoalSortKey, GoalStatus, GoalType
 from app.models.task import Task, TaskViewStatus
 from app.models.task_goal_link import GoalTaskStats
+from app.services.taxonomy_service import TaxonomyError, TaxonomyService
 from app.utils.logger import get_logger
 
 logger = get_logger("services.goal_service")
+_UNSET = object()
 
 
 class GoalServiceError(Exception):
@@ -102,10 +104,47 @@ class GoalService:
         repository: GoalRepository,
         clock: Callable[[], datetime] | None = None,
         link_repository: TaskGoalLinkRepository | None = None,
+        taxonomy_service: TaxonomyService | None = None,
     ):
         self._repo = repository
         self._clock = clock or _system_now
         self._link_repo = link_repository
+        self._taxonomy = taxonomy_service
+
+    @property
+    def taxonomy(self) -> TaxonomyService | None:
+        return self._taxonomy
+
+    def _normalize_taxonomy(
+        self, category_id, tag_ids, *, preserve_category: bool = False
+    ):
+        if self._taxonomy is None:
+            if category_id not in (_UNSET, None, 0, "0") or tag_ids:
+                raise GoalValidationError("分类标签服务尚未配置。")
+            category = _UNSET if preserve_category and category_id is _UNSET else None
+            return category, None if tag_ids is None else ()
+        try:
+            category = (
+                _UNSET
+                if preserve_category and category_id is _UNSET
+                else self._taxonomy.normalize_category_id(category_id)
+            )
+            tags = (
+                None
+                if tag_ids is None
+                else self._taxonomy.normalize_tag_ids(tag_ids)
+            )
+            return category, tags
+        except TaxonomyError as exc:
+            raise GoalValidationError(str(exc)) from None
+
+    def _hydrate_task_tags(self, tasks: list[Task]) -> list[Task]:
+        if self._taxonomy is None or not tasks:
+            return tasks
+        tag_map = self._taxonomy.tag_map("task", [task.id for task in tasks])
+        for task in tasks:
+            task.tag_ids = tuple(tag.id for tag in tag_map.get(task.id, ()))
+        return tasks
 
     def _now(self, supplied: datetime | None = None) -> datetime:
         return (supplied or self._clock()).replace(microsecond=0)
@@ -123,12 +162,15 @@ class GoalService:
         progress=0,
         completion_note=None,
         now: datetime | None = None,
+        category_id=None,
+        tag_ids=(),
     ) -> Goal:
         fields = _validated_fields(
             title, description, goal_type, start_date, end_date,
             progress, completion_note,
         )
         current = self._now(now)
+        category, tags = self._normalize_taxonomy(category_id, tag_ids)
         goal = Goal(
             id=None,
             **fields,
@@ -137,8 +179,10 @@ class GoalService:
             updated_at=current,
             completed_at=None,
             archived_at=None,
+            category_id=category,
+            tag_ids=tags,
         )
-        self._repo.insert(goal)
+        self._repo.insert(goal, tag_ids=tags)
         logger.info("创建目标 #%s: %s", goal.id, goal.title)
         return goal
 
@@ -153,6 +197,8 @@ class GoalService:
         progress=0,
         completion_note=None,
         now: datetime | None = None,
+        category_id=_UNSET,
+        tag_ids=None,
     ) -> Goal:
         goal = self._must_get(goal_id)
         fields = _validated_fields(
@@ -161,8 +207,13 @@ class GoalService:
         )
         for name, value in fields.items():
             setattr(goal, name, value)
+        category, tags = self._normalize_taxonomy(
+            category_id, tag_ids, preserve_category=True
+        )
+        if category is not _UNSET:
+            goal.category_id = category
         goal.updated_at = self._now(now)
-        self._repo.update(goal)
+        self._repo.update(goal, tag_ids=tags)
         logger.info("更新目标 #%s: %s", goal.id, goal.title)
         return goal
 
@@ -236,8 +287,8 @@ class GoalService:
         self._must_get(goal_id)
         if self._link_repo is None:
             return []
-        return self._link_repo.list_tasks_for_goal(goal_id)
-
+        tasks = self._link_repo.list_tasks_for_goal(goal_id)
+        return self._hydrate_task_tags(tasks)
     def get_task_stats(
         self, goal_id: int, now: datetime | None = None
     ) -> GoalTaskStats:
@@ -291,9 +342,54 @@ class GoalService:
         status: GoalStatus | str | None = None,
         sort: GoalSortKey | str = GoalSortKey.END_DATE,
         descending: bool | None = None,
+        keyword=None,
+        category_filter: int | None = None,
+        tag_ids=(),
     ) -> list[Goal]:
-        return self._repo.list_goals(goal_type, status, sort, descending)
+        keyword_text = str(keyword).strip() if keyword is not None else ""
 
+        normalized_category: int | None = None
+        if category_filter is not None:
+            if isinstance(category_filter, bool):
+                raise GoalValidationError("分类筛选必须是非负整数。")
+            try:
+                raw_category = int(category_filter)
+            except (TypeError, ValueError):
+                raise GoalValidationError("分类筛选必须是非负整数。") from None
+            if raw_category < 0:
+                raise GoalValidationError("分类筛选必须是非负整数。")
+            if raw_category == 0:
+                normalized_category = 0
+            else:
+                if self._taxonomy is None:
+                    raise GoalValidationError("分类标签服务尚未配置。")
+                try:
+                    normalized_category = self._taxonomy.normalize_category_id(
+                        raw_category
+                    )
+                except TaxonomyError as exc:
+                    raise GoalValidationError(str(exc)) from None
+
+        raw_tag_ids = tuple(tag_ids or ())
+        if raw_tag_ids:
+            if self._taxonomy is None:
+                raise GoalValidationError("分类标签服务尚未配置。")
+            try:
+                normalized_tags = self._taxonomy.normalize_tag_ids(raw_tag_ids)
+            except TaxonomyError as exc:
+                raise GoalValidationError(str(exc)) from None
+        else:
+            normalized_tags = ()
+
+        return self._repo.list_goals(
+            goal_type=goal_type,
+            status=status,
+            sort=sort,
+            descending=descending,
+            keyword=keyword_text,
+            category_filter=normalized_category,
+            tag_ids=normalized_tags,
+        )
     def get_active_overview(self, limit: int = 3) -> list[Goal]:
         return self._repo.list_active_overview(limit)
 

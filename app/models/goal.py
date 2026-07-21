@@ -64,6 +64,8 @@ class Goal:
     updated_at: datetime
     completed_at: datetime | None
     archived_at: datetime | None
+    category_id: int | None = None
+    tag_ids: tuple[int, ...] = ()
 
     @property
     def is_active(self) -> bool:

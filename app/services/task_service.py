@@ -22,10 +22,12 @@ from app.models.task import (
     TaskStatus,
     TaskViewStatus,
 )
+from app.services.taxonomy_service import TaxonomyError, TaxonomyService
 from app.utils.logger import get_logger
 
 logger = get_logger("services.task_service")
 UPCOMING_DAYS = 7
+_UNSET = object()
 
 
 class TaskServiceError(Exception):
@@ -282,10 +284,61 @@ class TaskService:
         repository: TaskRepository,
         clock: Callable[[], datetime] | None = None,
         link_repository: TaskGoalLinkRepository | None = None,
+        taxonomy_service: TaxonomyService | None = None,
     ):
         self._repo = repository
         self._clock = clock or _system_now
         self._link_repo = link_repository
+        self._taxonomy = taxonomy_service
+
+    @property
+    def taxonomy(self) -> TaxonomyService | None:
+        return self._taxonomy
+
+    def _normalize_taxonomy(
+        self, category_id, tag_ids, *, preserve_category: bool = False
+    ):
+        if self._taxonomy is None:
+            category_supplied = category_id not in (_UNSET, None, 0, "0", "")
+            if category_supplied or tag_ids:
+                raise TaskValidationError("分类标签服务尚未配置。")
+            category = _UNSET if preserve_category and category_id is _UNSET else None
+            return category, None if tag_ids is None else ()
+        try:
+            category = (
+                _UNSET
+                if preserve_category and category_id is _UNSET
+                else self._taxonomy.normalize_category_id(category_id)
+            )
+            tags = (
+                None
+                if tag_ids is None
+                else self._taxonomy.normalize_tag_ids(tag_ids)
+            )
+            return category, tags
+        except TaxonomyError as exc:
+            raise TaskValidationError(str(exc)) from None
+
+    def _hydrate_goal_tags(self, goals: list[Goal]) -> list[Goal]:
+        if self._taxonomy is None or not goals:
+            return goals
+        tag_map = self._taxonomy.tag_map(
+            "goal", [goal.id for goal in goals if goal.id is not None]
+        )
+        for goal in goals:
+            goal.tag_ids = tuple(tag.id for tag in tag_map.get(goal.id, ()))
+        return goals
+
+    def _hydrate_goal_map(
+        self, goal_map: dict[int, list[Goal]]
+    ) -> dict[int, list[Goal]]:
+        unique: dict[int, Goal] = {}
+        for goals in goal_map.values():
+            for goal in goals:
+                if goal.id is not None:
+                    unique[goal.id] = goal
+        self._hydrate_goal_tags(list(unique.values()))
+        return goal_map
 
     def _now(self, supplied: datetime | None = None) -> datetime:
         value = supplied if supplied is not None else self._clock()
@@ -323,9 +376,12 @@ class TaskService:
         predecessor_ids=None,
         planned_date=None,
         planned_time=None,
+        category_id=None,
+        tag_ids=(),
     ) -> Task:
         current = self._now(now)
         plan_date, plan_time = _normalize_plan(planned_date, planned_time)
+        category, tags = self._normalize_taxonomy(category_id, tag_ids)
         task = Task(
             id=None,
             title=_normalize_title(title),
@@ -339,12 +395,15 @@ class TaskService:
             completed_at=None,
             planned_date=plan_date,
             planned_time=plan_time,
+            category_id=category,
+            tag_ids=tags,
         )
         try:
             task = self._repo.insert(
                 task,
                 self._normalize_goal_ids(goal_ids),
                 predecessor_ids=predecessor_ids,
+                tag_ids=tags,
             )
         except ValueError as exc:
             raise TaskValidationError(str(exc)) from None
@@ -364,9 +423,14 @@ class TaskService:
         predecessor_ids=None,
         planned_date=None,
         planned_time=None,
+        category_id=_UNSET,
+        tag_ids=None,
     ) -> Task:
         task = self._must_get(task_id)
         plan_date, plan_time = _normalize_plan(planned_date, planned_time)
+        category, tags = self._normalize_taxonomy(
+            category_id, tag_ids, preserve_category=True
+        )
         task.title = _normalize_title(title)
         task.description = _normalize_description(description)
         task.due_date = _normalize_due_date(due_date)
@@ -375,6 +439,8 @@ class TaskService:
         # 计划日期清空时计划时间随之清空（_normalize_plan 已保证）
         task.planned_date = plan_date
         task.planned_time = plan_time
+        if category is not _UNSET:
+            task.category_id = category
         # 单独编辑周期实例 = 只改本次，并标记 override，
         # 之后规则编辑不得重建该实例（不反向改动规则本身）
         if task.is_recurrence_instance:
@@ -385,6 +451,7 @@ class TaskService:
                 task,
                 self._normalize_goal_ids(goal_ids, preserve_none=True),
                 predecessor_ids=predecessor_ids,
+                tag_ids=tags,
             )
         except ValueError as exc:
             raise TaskValidationError(str(exc)) from None
@@ -475,13 +542,13 @@ class TaskService:
         """返回全部目标，包括已完成和已归档目标。"""
         if self._link_repo is None:
             return []
-        return self._link_repo.list_all_goals()
+        return self._hydrate_goal_tags(self._link_repo.list_all_goals())
 
     def get_linked_goals(self, task_id: int) -> list[Goal]:
         self._must_get(task_id)
         if self._link_repo is None:
             return []
-        return self._link_repo.list_goals_for_task(task_id)
+        return self._hydrate_goal_tags(self._link_repo.list_goals_for_task(task_id))
 
     def get_linked_goals_for_tasks(
         self, task_ids
@@ -489,7 +556,7 @@ class TaskService:
         ids = tuple(int(task_id) for task_id in task_ids)
         if self._link_repo is None:
             return {task_id: [] for task_id in ids}
-        return self._link_repo.list_goals_for_tasks(ids)
+        return self._hydrate_goal_map(self._link_repo.list_goals_for_tasks(ids))
 
     def replace_task_goals(self, task_id: int, goal_ids) -> None:
         task = self._must_get(task_id)
@@ -551,6 +618,65 @@ class TaskService:
             and t.recurrence_occurrence_date <= today
         ]
 
+    def _filter_by_taxonomy(
+        self,
+        tasks: list[Task],
+        keyword=None,
+        category_filter=None,
+        tag_ids=(),
+    ) -> list[Task]:
+        query = str(keyword).strip().casefold() if keyword is not None else ""
+        category = _UNSET
+        selected_tags: tuple[int, ...] = ()
+
+        try:
+            if category_filter not in (None, ""):
+                if category_filter in (0, "0"):
+                    category = None
+                elif self._taxonomy is None:
+                    raise TaskValidationError("分类标签服务尚未配置。")
+                else:
+                    category = self._taxonomy.normalize_category_id(
+                        category_filter
+                    )
+            if tag_ids:
+                if self._taxonomy is None:
+                    raise TaskValidationError("分类标签服务尚未配置。")
+                selected_tags = self._taxonomy.normalize_tag_ids(tag_ids)
+        except TaxonomyError as exc:
+            raise TaskValidationError(str(exc)) from None
+
+        category_map = {}
+        tag_map = {}
+        if self._taxonomy is not None and tasks:
+            ids = [task.id for task in tasks if task.id is not None]
+            category_map = self._taxonomy.category_map("task", ids)
+            tag_map = self._taxonomy.tag_map("task", ids)
+            for task in tasks:
+                task.tag_ids = tuple(
+                    tag.id for tag in tag_map.get(task.id, ())
+                )
+
+        filtered: list[Task] = []
+        selected_tag_set = set(selected_tags)
+        for task in tasks:
+            if category is not _UNSET and task.category_id != category:
+                continue
+            if selected_tag_set and not selected_tag_set.intersection(
+                task.tag_ids
+            ):
+                continue
+            if query:
+                category_obj = category_map.get(task.id)
+                names = [task.title, task.description]
+                if category_obj is not None:
+                    names.append(category_obj.name)
+                names.extend(tag.name for tag in tag_map.get(task.id, ()))
+                if not any(query in str(name).casefold() for name in names):
+                    continue
+            filtered.append(task)
+        return filtered
+
     def list_tasks(
         self,
         status: TaskStatus | TaskViewStatus | str | None = None,
@@ -558,6 +684,9 @@ class TaskService:
         descending: bool | None = None,
         now: datetime | None = None,
         source: "TaskSource | str | None" = None,
+        keyword=None,
+        category_filter=None,
+        tag_ids=(),
     ) -> list[Task]:
         current = self._now(now)
         self.reconcile_overdue_events(current)
@@ -586,7 +715,9 @@ class TaskService:
 
         if source is not None:
             tasks = self._filter_by_source(tasks, source, current.date())
-        return tasks
+        return self._filter_by_taxonomy(
+            tasks, keyword, category_filter, tag_ids
+        )
 
     # ---------- v0.5 日历计划 ----------
 
