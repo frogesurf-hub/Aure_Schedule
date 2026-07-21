@@ -34,11 +34,13 @@ from app.models.task import (
 )
 from app.services.backup_service import BackupError, BackupService
 from app.services.task_service import TaskServiceError, TaskValidationError
+from app.services.taxonomy_service import TaxonomyError, TaxonomyService
 from app.utils.logger import get_logger
 
 logger = get_logger("services.recurring_task_service")
 
 GENERATION_HORIZON_DAYS = 30
+_UNSET = object()
 
 
 class RecurrenceRuleNotFoundError(TaskValidationError):
@@ -223,11 +225,41 @@ class RecurringTaskService:
         task_repository: TaskRepository,
         clock: Callable[[], datetime] | None = None,
         backup_service: BackupService | None = None,
+        taxonomy_service: TaxonomyService | None = None,
     ):
         self._rules = rule_repository
         self._tasks = task_repository
         self._clock = clock or _system_now
         self._backup = backup_service
+        self._taxonomy = taxonomy_service
+
+    @property
+    def taxonomy(self) -> TaxonomyService | None:
+        return self._taxonomy
+
+    def _normalize_taxonomy(
+        self, category_id, tag_ids, *, preserve_category: bool = False
+    ):
+        if self._taxonomy is None:
+            category_supplied = category_id not in (_UNSET, None, 0, "0", "")
+            if category_supplied or tag_ids:
+                raise TaskValidationError("分类标签服务尚未配置。")
+            category = _UNSET if preserve_category and category_id is _UNSET else None
+            return category, None if tag_ids is None else ()
+        try:
+            category = (
+                _UNSET
+                if preserve_category and category_id is _UNSET
+                else self._taxonomy.normalize_category_id(category_id)
+            )
+            tags = (
+                None
+                if tag_ids is None
+                else self._taxonomy.normalize_tag_ids(tag_ids)
+            )
+            return category, tags
+        except TaxonomyError as exc:
+            raise TaskValidationError(str(exc)) from None
 
     def _now(self, supplied: datetime | None = None) -> datetime:
         value = supplied if supplied is not None else self._clock()
@@ -293,8 +325,11 @@ class RecurringTaskService:
         due_time=None,
         goal_ids=(),
         now: datetime | None = None,
+        category_id=None,
+        tag_ids=(),
     ) -> RecurrenceRule:
         current = self._now(now)
+        category, tags = self._normalize_taxonomy(category_id, tag_ids)
         fields = self._build_rule_fields(
             title, recurrence_type, start_date, end_date, weekly_days,
             monthly_day, description, importance, planned_time,
@@ -306,8 +341,12 @@ class RecurringTaskService:
             created_at=current,
             updated_at=current,
             **fields,
+            category_id=category,
+            tag_ids=tags,
         )
-        rule = self._rules.insert(rule, goal_ids=goal_ids)
+        rule = self._rules.insert(
+            rule, goal_ids=goal_ids, tag_ids=tags
+        )
         logger.info("创建周期规则 #%s: %s", rule.id, rule.title)
         # 新建后立即生成：从 max(今天, start_date) 到今天后 30 天
         self.ensure_instances_for_rule(rule, now=current)
@@ -329,6 +368,8 @@ class RecurringTaskService:
         due_time=None,
         goal_ids=None,
         now: datetime | None = None,
+        category_id=_UNSET,
+        tag_ids=None,
     ) -> RecurrenceRule:
         """编辑规则并按安全规则重建未来实例。
 
@@ -338,6 +379,9 @@ class RecurringTaskService:
         """
         rule = self._must_get(rule_id)
         current = self._now(now)
+        category, tags = self._normalize_taxonomy(
+            category_id, tag_ids, preserve_category=True
+        )
         fields = self._build_rule_fields(
             title, recurrence_type, start_date, end_date, weekly_days,
             monthly_day, description, importance, planned_time,
@@ -346,7 +390,9 @@ class RecurringTaskService:
         for key, value in fields.items():
             setattr(rule, key, value)
         rule.updated_at = current
-        self._rules.update(rule, goal_ids=goal_ids)
+        if category is not _UNSET:
+            rule.category_id = category
+        self._rules.update(rule, goal_ids=goal_ids, tag_ids=tags)
 
         today = current.date()
         removed = 0
@@ -543,9 +589,13 @@ class RecurringTaskService:
                 planned_time=rule.planned_time,
                 recurrence_rule_id=rule.id,
                 recurrence_occurrence_date=occurrence,
+                category_id=rule.category_id,
+                tag_ids=rule.tag_ids,
             )
             # 复制规则当前的目标关联；不复制任何任务依赖
-            self._tasks.insert(task, goal_ids=goal_ids)
+            self._tasks.insert(
+                task, goal_ids=goal_ids, tag_ids=rule.tag_ids
+            )
             created += 1
         if created:
             logger.info(

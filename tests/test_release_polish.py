@@ -105,14 +105,14 @@ def test_existing_settings_not_regressed(settings):
 # ---------- About / Diagnostics ----------
 
 def test_version_is_one_two_zero():
-    assert __version__ == "1.2.1"
+    assert __version__ == "1.3.0"
 
 
 def test_diagnostics_contains_paths_not_user_data(service):
     task = service.create_task("秘密任务标题", due_date=NOW.date())
     info = build_diagnostics(schema_version=9)
     text = format_diagnostics(schema_version=9)
-    assert info["app_version"] == "1.2.1"
+    assert info["app_version"] == "1.3.0"
     assert info["schema_version"] == "9"
     for key in ("user_data_dir", "settings_dir", "log_dir", "backup_dir",
                 "platform", "python_version", "pyside6_version"):

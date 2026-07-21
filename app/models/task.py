@@ -113,6 +113,8 @@ class Task:
     recurrence_rule_id: int | None = None
     recurrence_occurrence_date: date | None = None
     is_recurrence_override: bool = False
+    category_id: int | None = None
+    tag_ids: tuple[int, ...] = ()
 
     @property
     def is_recurrence_instance(self) -> bool:

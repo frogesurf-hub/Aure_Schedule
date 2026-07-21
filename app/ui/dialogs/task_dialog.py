@@ -38,7 +38,15 @@ from app.services.task_service import (
     TaskServiceError,
     TaskValidationError,
 )
+from app.services.taxonomy_service import TaxonomyError
 from app.ui.scaling import spx
+from app.ui.widgets.taxonomy_controls import (
+    TagListWidget,
+    TaxonomyFilterBar,
+    category_badge_text,
+    configure_category_combo,
+    tag_badges_text,
+)
 from app.ui.widgets.time_edit import OptionalTimeEdit
 
 
@@ -63,6 +71,17 @@ class TaskDialog(QDialog):
         super().__init__(parent)
         self._service = service
         self._dependency_service = dependency_service
+        self._taxonomy_service = getattr(service, "taxonomy", None)
+        self._taxonomy_available = False
+        self._original_category_id = getattr(task, "category_id", None)
+        self._original_tag_ids = tuple(getattr(task, "tag_ids", ()) or ())
+        self._taxonomy_categories = []
+        self._taxonomy_tags = []
+        self._category_names: dict[int, str] = {}
+        self._tag_names: dict[int, str] = {}
+        self._goal_items: dict[int, tuple[object, QListWidgetItem]] = {}
+        self._predecessor_items: dict[int, tuple[Task, QListWidgetItem]] = {}
+        self._initial_selected_recurrence_ids: set[int] = set()
         self._recurring_service = recurring_service
         self._reflection_service = reflection_service
         self._task = task
@@ -71,6 +90,7 @@ class TaskDialog(QDialog):
         self.setMinimumWidth(spx(500))
         self._build_ui()
         self._build_recurrence_banner(task)
+        self._load_taxonomy_options(task)
         self._load_goal_options(task)
         self._load_predecessor_options(task)
         if task is not None:
@@ -188,6 +208,29 @@ class TaskDialog(QDialog):
         plan_form.addRow(plan_hint)
         schedule_row.addWidget(plan_group, 1)
         layout.addLayout(schedule_row)
+        self._taxonomy_group = QGroupBox("分类与标签")
+        taxonomy_form = QFormLayout(self._taxonomy_group)
+        taxonomy_form.setHorizontalSpacing(spx(12))
+        taxonomy_form.setVerticalSpacing(spx(10))
+        self._category_combo = QComboBox()
+        self._category_combo.setObjectName("taskCategoryCombo")
+        self._category_combo.setAccessibleName("任务主分类")
+        configure_category_combo(self._category_combo)
+        taxonomy_form.addRow("主分类（单选）", self._category_combo)
+        self._tag_list = TagListWidget()
+        self._tag_list.setObjectName("taskTagList")
+        self._tag_list.setAccessibleName("任务标签，可多选")
+        self._tag_list.setMinimumHeight(spx(92))
+        self._tag_list.setMaximumHeight(spx(132))
+        taxonomy_form.addRow("标签（可多选）", self._tag_list)
+        taxonomy_hint = QLabel(
+            "每个任务可选择一个主分类和多个标签；不选择主分类时显示为“未分类”。"
+        )
+        taxonomy_hint.setObjectName("mutedLabel")
+        taxonomy_hint.setWordWrap(True)
+        taxonomy_form.addRow(taxonomy_hint)
+        self._taxonomy_group.setVisible(self._taxonomy_service is not None)
+        layout.addWidget(self._taxonomy_group)
 
         goals_group = QGroupBox("关联目标")
         goals_layout = QVBoxLayout(goals_group)
@@ -195,9 +238,15 @@ class TaskDialog(QDialog):
         hint = QLabel("可多选；已完成或已归档目标仍可用于历史关联。")
         hint.setObjectName("mutedLabel")
         goals_layout.addWidget(hint)
+        self._goal_filter = TaxonomyFilterBar()
+        self._goal_filter.setObjectName("taskGoalFilterBar")
+        self._goal_filter.setAccessibleName("关联目标组合筛选")
+        self._goal_filter.filters_changed.connect(self._apply_goal_filters)
+        goals_layout.addWidget(self._goal_filter)
         self._goal_list = QListWidget()
         self._goal_list.setObjectName("taskGoalList")
-        self._goal_list.setMaximumHeight(spx(138))
+        self._goal_list.setMinimumHeight(spx(168))
+        self._goal_list.setMaximumHeight(spx(238))
         self._goal_list.setAlternatingRowColors(True)
         goals_layout.addWidget(self._goal_list)
         layout.addWidget(goals_group)
@@ -210,9 +259,30 @@ class TaskDialog(QDialog):
         )
         predecessor_hint.setObjectName("mutedLabel")
         predecessor_layout.addWidget(predecessor_hint)
+        self._show_recurrence_instances_check = QCheckBox(
+            "显示周期任务实例"
+        )
+        self._show_recurrence_instances_check.setObjectName(
+            "showRecurrencePredecessorsCheck"
+        )
+        self._show_recurrence_instances_check.setToolTip(
+            "默认仅显示普通任务；已关联的周期实例始终保留显示。"
+        )
+        self._show_recurrence_instances_check.toggled.connect(
+            self._apply_predecessor_filters
+        )
+        predecessor_layout.addWidget(self._show_recurrence_instances_check)
+        self._predecessor_filter = TaxonomyFilterBar()
+        self._predecessor_filter.setObjectName("taskPredecessorFilterBar")
+        self._predecessor_filter.setAccessibleName("前置任务组合筛选")
+        self._predecessor_filter.filters_changed.connect(
+            self._apply_predecessor_filters
+        )
+        predecessor_layout.addWidget(self._predecessor_filter)
         self._predecessor_list = QListWidget()
         self._predecessor_list.setObjectName("taskPredecessorList")
-        self._predecessor_list.setMaximumHeight(spx(138))
+        self._predecessor_list.setMinimumHeight(spx(168))
+        self._predecessor_list.setMaximumHeight(spx(238))
         self._predecessor_list.setAlternatingRowColors(True)
         predecessor_layout.addWidget(self._predecessor_list)
         self._predecessor_group.setVisible(self._dependency_service is not None)
@@ -339,6 +409,167 @@ class TaskDialog(QDialog):
             return None
         return self._planned_time_edit.time().toPython()
 
+    def _load_taxonomy_options(
+        self,
+        task: Task | None,
+        *,
+        selection: tuple[int | None, tuple[int, ...]] | None = None,
+    ) -> None:
+        """Reload choices, preserving only selections that still exist."""
+        if selection is None:
+            selected_category_id = (
+                getattr(task, "category_id", None) if task is not None else None
+            )
+            selected_tag_ids = set(
+                getattr(task, "tag_ids", ()) or () if task is not None else ()
+            )
+        else:
+            selected_category_id, selected_tags = selection
+            selected_tag_ids = set(selected_tags)
+
+        self._taxonomy_available = False
+        self._category_combo.setEnabled(True)
+        self._tag_list.setEnabled(True)
+        self._category_combo.clear()
+        self._category_combo.addItem("未分类", None)
+        self._tag_list.clear()
+
+        if self._taxonomy_service is None:
+            self._taxonomy_categories = []
+            self._taxonomy_tags = []
+        else:
+            try:
+                self._taxonomy_categories = list(
+                    self._taxonomy_service.list_categories()
+                )
+                self._taxonomy_tags = list(
+                    self._taxonomy_service.list_tags()
+                )
+            except (TaxonomyError, DatabaseError) as exc:
+                self._taxonomy_categories = []
+                self._taxonomy_tags = []
+                self._category_combo.setEnabled(False)
+                self._tag_list.setEnabled(False)
+                item = QListWidgetItem(f"分类与标签加载失败：{exc}")
+                item.setFlags(Qt.ItemFlag.NoItemFlags)
+                self._tag_list.addItem(item)
+                self._goal_filter.set_options((), ())
+                self._predecessor_filter.set_options((), ())
+                return
+            self._taxonomy_available = True
+
+        self._category_names = {
+            int(category.id): category.name
+            for category in self._taxonomy_categories
+        }
+        self._tag_names = {
+            int(tag.id): tag.name for tag in self._taxonomy_tags
+        }
+        self._goal_filter.set_options(
+            self._taxonomy_categories, self._taxonomy_tags
+        )
+        self._predecessor_filter.set_options(
+            self._taxonomy_categories, self._taxonomy_tags
+        )
+
+        for category in self._taxonomy_categories:
+            self._category_combo.addItem(category.name, int(category.id))
+        category_index = self._category_combo.findData(selected_category_id)
+        self._category_combo.setCurrentIndex(
+            category_index if category_index >= 0 else 0
+        )
+
+        if not self._taxonomy_tags:
+            empty = QListWidgetItem("暂无标签（可在设置中创建）")
+            empty.setFlags(Qt.ItemFlag.NoItemFlags)
+            self._tag_list.addItem(empty)
+            return
+        for tag in self._taxonomy_tags:
+            item = QListWidgetItem(tag.name)
+            item.setData(Qt.ItemDataRole.UserRole, int(tag.id))
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(
+                Qt.CheckState.Checked
+                if int(tag.id) in selected_tag_ids
+                else Qt.CheckState.Unchecked
+            )
+            self._tag_list.addItem(item)
+
+    def refresh_taxonomy(self) -> None:
+        """Refresh assignments and selector filters after taxonomy CRUD."""
+        category_id = self.selected_category_id()
+        tag_ids = tuple(self.selected_tag_ids())
+        goal_ids = self.selected_goal_ids()
+        predecessor_ids = self.selected_predecessor_ids()
+        self._original_category_id = category_id
+        self._original_tag_ids = tag_ids
+        self._load_taxonomy_options(
+            self._task, selection=(category_id, tag_ids)
+        )
+        self._load_goal_options(self._task, selected_ids=goal_ids)
+        if self._dependency_service is not None:
+            self._load_predecessor_options(
+                self._task, selected_ids=predecessor_ids
+            )
+
+    def selected_category_id(self) -> int | None:
+        if not self._taxonomy_available:
+            return self._original_category_id
+        value = self._category_combo.currentData()
+        return None if value is None else int(value)
+
+    def selected_tag_ids(self) -> list[int]:
+        if not self._taxonomy_available:
+            return list(self._original_tag_ids)
+        return [
+            int(self._tag_list.item(index).data(Qt.ItemDataRole.UserRole))
+            for index in range(self._tag_list.count())
+            if self._tag_list.item(index).data(Qt.ItemDataRole.UserRole)
+            is not None
+            and self._tag_list.item(index).checkState()
+            is Qt.CheckState.Checked
+        ]
+
+    @staticmethod
+    def _entity_taxonomy(entity) -> tuple[int | None, set[int]]:
+        category_id = getattr(entity, "category_id", None)
+        tag_ids = {
+            int(tag_id) for tag_id in (getattr(entity, "tag_ids", ()) or ())
+        }
+        return category_id, tag_ids
+
+    def _matches_entity_filter(
+        self, entity, filter_bar: TaxonomyFilterBar
+    ) -> bool:
+        """Apply keyword AND category AND (any selected tag) semantics."""
+        category_id, tag_ids = self._entity_taxonomy(entity)
+        selected_category = filter_bar.category_filter
+        if selected_category == 0 and category_id is not None:
+            return False
+        if (
+            selected_category not in (None, 0)
+            and category_id != selected_category
+        ):
+            return False
+        selected_tags = filter_bar.selected_tag_ids
+        if selected_tags and selected_tags.isdisjoint(tag_ids):
+            return False
+
+        keyword = filter_bar.keyword.casefold()
+        if not keyword:
+            return True
+        values = [
+            str(getattr(entity, "title", "")),
+            str(getattr(entity, "description", "")),
+            self._category_names.get(category_id, ""),
+        ]
+        values.extend(
+            self._tag_names[tag_id]
+            for tag_id in tag_ids
+            if tag_id in self._tag_names
+        )
+        return keyword in " ".join(values).casefold()
+
     def _load_task(self, task: Task) -> None:
         self._title_edit.setText(task.title)
         self._desc_edit.setPlainText(task.description)
@@ -366,56 +597,119 @@ class TaskDialog(QDialog):
         if index >= 0:
             self._importance_combo.setCurrentIndex(index)
 
-    def _load_goal_options(self, task: Task | None) -> None:
-        selected = (
-            {goal.id for goal in self._service.get_linked_goals(task.id)}
-            if task is not None else set()
+    def _taxonomy_summary(self, entity) -> str:
+        if self._taxonomy_service is None:
+            return ""
+        category_id, tag_ids = self._entity_taxonomy(entity)
+        parts = [category_badge_text(self._category_names.get(category_id))]
+        tag_text = tag_badges_text(
+            self._tag_names[tag_id]
+            for tag_id in sorted(tag_ids)
+            if tag_id in self._tag_names
         )
-        goals = self._service.list_linkable_goals()
-        if not goals:
-            item = QListWidgetItem("暂无目标（可先到目标中心创建）")
-            item.setFlags(Qt.ItemFlag.NoItemFlags)
-            self._goal_list.addItem(item)
-            return
+        if tag_text != "—":
+            parts.append(tag_text)
+        return " · ".join(parts)
+    def _load_goal_options(
+        self, task: Task | None, *, selected_ids=None
+    ) -> None:
+        self._goal_list.clear()
+        self._goal_items.clear()
+        selected = (
+            set(selected_ids)
+            if selected_ids is not None
+            else (
+                {goal.id for goal in self._service.get_linked_goals(task.id)}
+                if task is not None else set()
+            )
+        )
+        goals = list(self._service.list_linkable_goals())
         for goal in goals:
+            metadata = self._taxonomy_summary(goal)
+            metadata_text = f" · {metadata}" if metadata else ""
             text = (
                 f"{GOAL_TYPE_LABELS[goal.goal_type]} · {goal.title}  "
-                f"[{GOAL_STATUS_LABELS[goal.status]} · {goal.progress}%]"
+                f"[{GOAL_STATUS_LABELS[goal.status]} · {goal.progress}%"
+                f"{metadata_text}]"
             )
             item = QListWidgetItem(text)
-            item.setData(Qt.ItemDataRole.UserRole, goal.id)
+            goal_id = int(goal.id)
+            item.setData(Qt.ItemDataRole.UserRole, goal_id)
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             item.setCheckState(
-                Qt.CheckState.Checked if goal.id in selected
+                Qt.CheckState.Checked
+                if goal_id in selected
                 else Qt.CheckState.Unchecked
             )
             self._goal_list.addItem(item)
+            self._goal_items[goal_id] = (goal, item)
+
+        self._goal_empty_item = QListWidgetItem()
+        self._goal_empty_item.setFlags(Qt.ItemFlag.NoItemFlags)
+        self._goal_list.addItem(self._goal_empty_item)
+        self._apply_goal_filters()
+
+    def _apply_goal_filters(self, *_args) -> None:
+        visible_count = 0
+        for goal, item in self._goal_items.values():
+            visible = self._matches_entity_filter(goal, self._goal_filter)
+            item.setHidden(not visible)
+            visible_count += int(visible)
+        if visible_count > 0:
+            if self._goal_empty_item is not None:
+                row = self._goal_list.row(self._goal_empty_item)
+                self._goal_list.takeItem(row)
+                self._goal_empty_item = None
+            return
+        if self._goal_empty_item is None:
+            self._goal_empty_item = QListWidgetItem()
+            self._goal_empty_item.setFlags(Qt.ItemFlag.NoItemFlags)
+            self._goal_list.addItem(self._goal_empty_item)
+        if not self._goal_items:
+            self._goal_empty_item.setText(
+                "暂无目标（可先到目标中心创建）"
+            )
+        else:
+            self._goal_empty_item.setText("没有符合当前组合筛选的目标。")
+        self._goal_empty_item.setHidden(visible_count > 0)
 
     def selected_goal_ids(self) -> list[int]:
         return [
             int(self._goal_list.item(index).data(Qt.ItemDataRole.UserRole))
             for index in range(self._goal_list.count())
-            if self._goal_list.item(index).data(Qt.ItemDataRole.UserRole) is not None
-            and self._goal_list.item(index).checkState() is Qt.CheckState.Checked
+            if self._goal_list.item(index).data(Qt.ItemDataRole.UserRole)
+            is not None
+            and self._goal_list.item(index).checkState()
+            is Qt.CheckState.Checked
         ]
 
-    def _load_predecessor_options(self, task: Task | None) -> None:
+    def _load_predecessor_options(
+        self, task: Task | None, *, selected_ids=None
+    ) -> None:
         if self._dependency_service is None:
             return
+        self._predecessor_list.clear()
+        self._predecessor_items.clear()
+        self._initial_selected_recurrence_ids.clear()
         selected = (
-            {item.id for item in self._dependency_service.list_predecessors(task.id)}
-            if task is not None else set()
+            set(selected_ids)
+            if selected_ids is not None
+            else (
+                {
+                    int(item.id)
+                    for item in self._dependency_service.list_predecessors(task.id)
+                }
+                if task is not None else set()
+            )
         )
-        candidates = self._dependency_service.list_candidate_predecessors(
-            exclude_task_id=task.id if task is not None else None
+        candidates = list(
+            self._dependency_service.list_candidate_predecessors(
+                exclude_task_id=task.id if task is not None else None
+            )
         )
-        if not candidates:
-            item = QListWidgetItem("暂无其他任务可作为前置任务。")
-            item.setFlags(Qt.ItemFlag.NoItemFlags)
-            self._predecessor_list.addItem(item)
-            return
         now = self._service.current_time()
         for candidate in candidates:
+            candidate_id = int(candidate.id)
             status = candidate.view_status(now)
             due_text = candidate.due_date.isoformat()
             if candidate.due_time is not None:
@@ -426,18 +720,79 @@ class TaskDialog(QDialog):
                 and status is not TaskViewStatus.DELAYED
                 else ""
             )
+            recurring_text = (
+                " · 周期实例" if candidate.is_recurrence_instance else ""
+            )
+            metadata = self._taxonomy_summary(candidate)
+            metadata_text = f" · {metadata}" if metadata else ""
+            prefix = "↻ " if candidate.is_recurrence_instance else ""
             text = (
-                f"{candidate.title}  "
-                f"[{TASK_VIEW_STATUS_LABELS[status]} · 截止 {due_text}{extra}]"
+                f"{prefix}{candidate.title}  "
+                f"[{TASK_VIEW_STATUS_LABELS[status]} · 截止 {due_text}"
+                f"{extra}{recurring_text}{metadata_text}]"
             )
             item = QListWidgetItem(text)
-            item.setData(Qt.ItemDataRole.UserRole, candidate.id)
+            item.setData(Qt.ItemDataRole.UserRole, candidate_id)
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             item.setCheckState(
-                Qt.CheckState.Checked if candidate.id in selected
+                Qt.CheckState.Checked
+                if candidate_id in selected
                 else Qt.CheckState.Unchecked
             )
             self._predecessor_list.addItem(item)
+            self._predecessor_items[candidate_id] = (candidate, item)
+            if candidate.is_recurrence_instance and candidate_id in selected:
+                self._initial_selected_recurrence_ids.add(candidate_id)
+
+        self._predecessor_empty_item = QListWidgetItem()
+        self._predecessor_empty_item.setFlags(Qt.ItemFlag.NoItemFlags)
+        self._predecessor_list.addItem(self._predecessor_empty_item)
+        self._apply_predecessor_filters()
+
+    def _apply_predecessor_filters(self, *_args) -> None:
+        if not hasattr(self, "_predecessor_empty_item"):
+            return
+        visible_count = 0
+        show_instances = self._show_recurrence_instances_check.isChecked()
+        for candidate_id, (candidate, item) in self._predecessor_items.items():
+            preserve_selected_instance = (
+                candidate_id in self._initial_selected_recurrence_ids
+            )
+            recurrence_visible = (
+                not candidate.is_recurrence_instance or show_instances
+            )
+            matches = self._matches_entity_filter(
+                candidate, self._predecessor_filter
+            )
+            visible = preserve_selected_instance or (
+                recurrence_visible and matches
+            )
+            item.setHidden(not visible)
+            visible_count += int(visible)
+        if visible_count > 0:
+            if self._predecessor_empty_item is not None:
+                row = self._predecessor_list.row(self._predecessor_empty_item)
+                self._predecessor_list.takeItem(row)
+                self._predecessor_empty_item = None
+            return
+        if self._predecessor_empty_item is None:
+            self._predecessor_empty_item = QListWidgetItem()
+            self._predecessor_empty_item.setFlags(Qt.ItemFlag.NoItemFlags)
+            self._predecessor_list.addItem(self._predecessor_empty_item)
+
+        if not self._predecessor_items:
+            text = "暂无其他任务可作为前置任务。"
+        elif (
+            not show_instances
+            and not self._predecessor_filter.keyword
+            and self._predecessor_filter.category_filter is None
+            and not self._predecessor_filter.selected_tag_ids
+        ):
+            text = "暂无普通任务；可勾选“显示周期任务实例”查看更多。"
+        else:
+            text = "没有符合当前组合筛选的前置任务。"
+        self._predecessor_empty_item.setText(text)
+        self._predecessor_empty_item.setHidden(visible_count > 0)
 
     def selected_predecessor_ids(self) -> list[int]:
         if self._dependency_service is None:
@@ -547,6 +902,12 @@ class TaskDialog(QDialog):
             self.selected_predecessor_ids()
             if self._dependency_service is not None else None
         )
+        taxonomy_values = {}
+        if self._taxonomy_service is not None:
+            taxonomy_values = {
+                "category_id": self.selected_category_id(),
+                "tag_ids": self.selected_tag_ids(),
+            }
         try:
             warning = self._service.plan_schedule_warning(
                 planned_date, planned_time, due_date, due_time
@@ -568,6 +929,7 @@ class TaskDialog(QDialog):
                     predecessor_ids=predecessor_ids,
                     planned_date=planned_date,
                     planned_time=planned_time,
+                    **taxonomy_values,
                 )
             else:
                 self._service.update_task(
@@ -581,6 +943,7 @@ class TaskDialog(QDialog):
                     predecessor_ids=predecessor_ids,
                     planned_date=planned_date,
                     planned_time=planned_time,
+                    **taxonomy_values,
                 )
         except TaskValidationError as exc:
             QMessageBox.warning(self, "无法保存", str(exc))

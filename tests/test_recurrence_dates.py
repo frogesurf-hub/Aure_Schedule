@@ -148,3 +148,49 @@ def test_recurrence_summary_texts():
     assert recurrence_summary(
         make_rule(RecurrenceType.MONTHLY, monthly_day=31)
     ) == "每月：每月 31 日"
+def test_weekly_workdays_cross_year_boundary():
+    rule = make_rule(
+        RecurrenceType.WEEKLY,
+        start=date(2026, 12, 28),
+        weekly_days=(0, 1, 2, 3, 4),
+    )
+    assert occurrences_between(
+        rule, date(2026, 12, 28), date(2027, 1, 3)
+    ) == [
+        date(2026, 12, 28),
+        date(2026, 12, 29),
+        date(2026, 12, 30),
+        date(2026, 12, 31),
+        date(2027, 1, 1),
+    ]
+
+
+def test_weekly_weekend_cross_year_boundary():
+    rule = make_rule(
+        RecurrenceType.WEEKLY,
+        start=date(2026, 12, 26),
+        weekly_days=(5, 6),
+    )
+    assert occurrences_between(
+        rule, date(2026, 12, 26), date(2027, 1, 3)
+    ) == [
+        date(2026, 12, 26),
+        date(2026, 12, 27),
+        date(2027, 1, 2),
+        date(2027, 1, 3),
+    ]
+
+
+def test_monthly_rule_crosses_year_end():
+    rule = make_rule(
+        RecurrenceType.MONTHLY,
+        start=date(2026, 11, 1),
+        monthly_day=31,
+    )
+    assert occurrences_between(
+        rule, date(2026, 11, 1), date(2027, 1, 31)
+    ) == [
+        date(2026, 11, 30),
+        date(2026, 12, 31),
+        date(2027, 1, 31),
+    ]

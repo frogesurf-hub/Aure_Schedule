@@ -13,7 +13,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from datetime import date, timedelta
 
 import pytest
-from PySide6.QtWidgets import QApplication, QLabel, QMessageBox
+from PySide6.QtWidgets import QApplication, QLabel, QMessageBox, QPushButton
 
 from app.config.settings import SettingsStore
 from app.models.recurrence import RecurrenceStatus
@@ -79,6 +79,29 @@ def test_rule_dialog_weekly_requires_day(
     dialog._on_save()
     assert warnings, "weekly 未选星期应提示校验错误"
     assert recurring_service.list_rules() == []
+
+
+def test_rule_dialog_weekly_shortcuts(
+    qapp, recurring_service, service
+):
+    dialog = RecurrenceRuleDialog(recurring_service, service)
+    dialog._type_combo.setCurrentIndex(1)
+
+    dialog.findChild(QPushButton, "weeklyWeekdaysButton").click()
+    assert dialog.selected_weekly_days() == [0, 1, 2, 3, 4]
+
+    dialog.findChild(QPushButton, "weeklyWeekendButton").click()
+    assert dialog.selected_weekly_days() == [5, 6]
+
+    dialog.findChild(QPushButton, "weeklyAllButton").click()
+    assert dialog.selected_weekly_days() == list(range(7))
+
+    dialog.findChild(QPushButton, "weeklyClearButton").click()
+    assert dialog.selected_weekly_days() == []
+
+    dialog.set_weekly_days((2, 4))
+    assert dialog.selected_weekly_days() == [2, 4]
+
 
 
 def test_rule_dialog_creates_daily_rule_with_instances(

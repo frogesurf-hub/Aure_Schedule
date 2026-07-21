@@ -23,6 +23,7 @@ if TYPE_CHECKING:
     from app.database.repositories.task_goal_link_repository import (
         TaskGoalLinkRepository,
     )
+    from app.database.repositories.taxonomy_repository import TaxonomyRepository
 
 
 _DATETIME_FORMAT = "%Y-%m-%d %H:%M:%S"
@@ -48,8 +49,8 @@ INSERT INTO tasks (
     status, created_at, updated_at, completed_at,
     original_due_date, original_due_time, delay_count,
     planned_date, planned_time,
-    recurrence_rule_id, recurrence_occurrence_date, is_recurrence_override
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    recurrence_rule_id, recurrence_occurrence_date, is_recurrence_override, category_id
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 """
 
 _UPDATE_SQL = """
@@ -59,7 +60,7 @@ UPDATE tasks SET
     original_due_date = ?, original_due_time = ?, delay_count = ?,
     planned_date = ?, planned_time = ?,
     recurrence_rule_id = ?, recurrence_occurrence_date = ?,
-    is_recurrence_override = ?
+    is_recurrence_override = ?, category_id = ?
 WHERE id = ?
 """
 
@@ -118,6 +119,7 @@ def _task_params(task: Task) -> tuple:
             if task.recurrence_occurrence_date else None
         ),
         1 if task.is_recurrence_override else 0,
+        task.category_id,
     )
 
 
@@ -151,6 +153,9 @@ def _row_to_task(row) -> Task:
         recurrence_occurrence_date=(
             date.fromisoformat(row["recurrence_occurrence_date"])
             if row["recurrence_occurrence_date"] else None
+        ),
+        category_id=(
+            int(row["category_id"]) if row["category_id"] is not None else None
         ),
         is_recurrence_override=bool(row["is_recurrence_override"]),
     )
@@ -208,10 +213,22 @@ class TaskRepository:
         db: Database,
         link_repository: "TaskGoalLinkRepository | None" = None,
         dependency_repository: "TaskDependencyRepository | None" = None,
+        taxonomy_repository: "TaxonomyRepository | None" = None,
     ):
         self._db = db
         self._link_repo = link_repository
         self._dependency_repo = dependency_repository
+        self._taxonomy_repo = taxonomy_repository
+
+    def _hydrate_tasks(self, tasks: list[Task]) -> list[Task]:
+        if self._taxonomy_repo is None or not tasks:
+            return tasks
+        ids = [task.id for task in tasks if task.id is not None]
+        tag_map = self._taxonomy_repo.tag_map("task", ids)
+        for task in tasks:
+            task.tag_ids = tuple(tag.id for tag in tag_map.get(task.id, ()))
+        return tasks
+
 
     def _replace_dependencies_in_transaction(
         self, conn: Connection, task_id: int, predecessor_ids, timestamp: datetime
@@ -222,7 +239,9 @@ class TaskRepository:
             conn, task_id, predecessor_ids, timestamp
         )
 
-    def insert(self, task: Task, goal_ids=(), predecessor_ids=None) -> Task:
+    def insert(
+        self, task: Task, goal_ids=(), predecessor_ids=None, tag_ids=()
+    ) -> Task:
         with self._db.transaction() as conn:
             cursor = conn.execute(_INSERT_SQL, _task_params(task))
             task.id = cursor.lastrowid
@@ -236,9 +255,18 @@ class TaskRepository:
                 self._replace_dependencies_in_transaction(
                     conn, task.id, predecessor_ids, task.created_at
                 )
+            if self._taxonomy_repo is not None:
+                self._taxonomy_repo.replace_task_tags_in_transaction(
+                    conn, task.id, tag_ids, task.created_at
+                )
+            elif tag_ids:
+                raise ValueError("任务标签仓储尚未配置。")
+            task.tag_ids = tuple(tag_ids)
         return task
 
-    def update(self, task: Task, goal_ids=None, predecessor_ids=None) -> None:
+    def update(
+        self, task: Task, goal_ids=None, predecessor_ids=None, tag_ids=None
+    ) -> None:
         with self._db.transaction() as conn:
             conn.execute(_UPDATE_SQL, _task_params(task) + (task.id,))
             if goal_ids is not None:
@@ -251,6 +279,13 @@ class TaskRepository:
                 self._replace_dependencies_in_transaction(
                     conn, task.id, predecessor_ids, task.updated_at
                 )
+            if tag_ids is not None:
+                if self._taxonomy_repo is None:
+                    raise ValueError("任务标签仓储尚未配置。")
+                self._taxonomy_repo.replace_task_tags_in_transaction(
+                    conn, task.id, tag_ids, task.updated_at
+                )
+                task.tag_ids = tuple(tag_ids)
 
     def complete(self, task: Task, now: datetime, was_overdue: bool) -> None:
         """原子更新任务，并收口其尚未解决的逾期事件。"""
@@ -354,7 +389,7 @@ class TaskRepository:
 
     def get(self, task_id: int) -> Task | None:
         row = self._db.query_one("SELECT * FROM tasks WHERE id = ?", (task_id,))
-        return _row_to_task(row) if row is not None else None
+        return self._hydrate_tasks([_row_to_task(row)])[0] if row is not None else None
 
     def list_tasks(
         self,
@@ -372,7 +407,7 @@ class TaskRepository:
             sql += " WHERE status = ?"
             params = (status.value,)
         sql += " ORDER BY " + _ORDER_BY[(sort, bool(descending))]
-        return [_row_to_task(row) for row in self._db.query_all(sql, params)]
+        return self._hydrate_tasks([_row_to_task(row) for row in self._db.query_all(sql, params)])
 
     def count_due_on(self, day: date, status: TaskStatus) -> int:
         row = self._db.query_one(
@@ -389,7 +424,7 @@ class TaskRepository:
         rows = self._db.query_all(
             sql, (TaskStatus.PENDING.value, start.isoformat(), end.isoformat())
         )
-        return [_row_to_task(row) for row in rows]
+        return self._hydrate_tasks([_row_to_task(row) for row in rows])
 
     def list_planned_between(self, start: date, end: date) -> list[Task]:
         """按计划日期范围查询（含已完成）。
@@ -405,7 +440,7 @@ class TaskRepository:
             " planned_time ASC, importance DESC, id ASC"
         )
         rows = self._db.query_all(sql, (start.isoformat(), end.isoformat()))
-        return [_row_to_task(row) for row in rows]
+        return self._hydrate_tasks([_row_to_task(row) for row in rows])
 
     def list_due_between(self, start: date, end: date) -> list[Task]:
         """按截止日期范围查询（含已完成），排序同“当天截止”区块规则。"""
@@ -416,7 +451,7 @@ class TaskRepository:
             " due_time ASC, importance DESC, id ASC"
         )
         rows = self._db.query_all(sql, (start.isoformat(), end.isoformat()))
-        return [_row_to_task(row) for row in rows]
+        return self._hydrate_tasks([_row_to_task(row) for row in rows])
 
     # ---------- v0.6 周期实例查询 ----------
 
@@ -427,7 +462,11 @@ class TaskRepository:
             " ORDER BY recurrence_occurrence_date ASC, id ASC",
             (rule_id,),
         )
-        return [_row_to_task(row) for row in rows]
+        return self._hydrate_tasks([_row_to_task(row) for row in rows])
+
+    def list_instances_for_rule(self, rule_id: int) -> list[Task]:
+        """兼容按规则查询实例的显式命名。"""
+        return self.list_by_rule(rule_id)
 
     def existing_occurrence_dates(self, rule_id: int) -> set[date]:
         rows = self._db.query_all(
@@ -448,7 +487,7 @@ class TaskRepository:
             " AND is_recurrence_override = 0 AND delay_count = 0",
             (rule_id, today.isoformat()),
         )
-        return [_row_to_task(row) for row in rows]
+        return self._hydrate_tasks([_row_to_task(row) for row in rows])
 
     def instance_counts(self, rule_ids) -> dict[int, int]:
         ids = tuple(int(rule_id) for rule_id in rule_ids)
@@ -475,7 +514,7 @@ class TaskRepository:
             " ORDER BY completed_at ASC, id ASC",
             (f"{start.isoformat()} 00:00:00", f"{end.isoformat()} 23:59:59"),
         )
-        return [_row_to_task(row) for row in rows]
+        return self._hydrate_tasks([_row_to_task(row) for row in rows])
 
     def list_delay_history_between(
         self, start: date, end: date
@@ -522,7 +561,7 @@ class TaskRepository:
             " ORDER BY recurrence_occurrence_date ASC, id ASC",
             (start.isoformat(), end.isoformat()),
         )
-        return [_row_to_task(row) for row in rows]
+        return self._hydrate_tasks([_row_to_task(row) for row in rows])
 
     def list_delay_history(self, task_id: int) -> list[TaskDelayHistory]:
         rows = self._db.query_all(

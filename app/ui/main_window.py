@@ -80,6 +80,8 @@ class MainWindow(QMainWindow):
         backup_service=None,
         restore_service=None,
         schema_version=None,
+        startup_service=None,
+        taxonomy_service=None,
     ):
         super().__init__()
         self._service = service
@@ -91,6 +93,7 @@ class MainWindow(QMainWindow):
         self._settings_store = settings_store
         self._weekly_review_service = weekly_review_service
         self._reflection_service = reflection_service
+        self._taxonomy_service = taxonomy_service
         # 通知降级链（v1.1 修正）：原生 Windows 通知 → 托盘气泡 →
         # 应用内 Toast（仅窗口可见时）。托盘此刻尚未创建，
         # 回调在发送时才解析 self._tray，避免构造顺序耦合。
@@ -164,6 +167,8 @@ class MainWindow(QMainWindow):
                 backup_service=backup_service,
                 restore_service=restore_service,
                 schema_version=schema_version,
+                startup_service=startup_service,
+                taxonomy_service=taxonomy_service,
             )
             if settings_store is not None
             else PlaceholderPage("设置", scale_manager=scale_manager)
@@ -296,6 +301,9 @@ class MainWindow(QMainWindow):
             self._settings_page.data_restored.connect(self.refresh_all_pages)
             self._settings_page.reopen_onboarding_requested.connect(
                 self.show_onboarding
+            )
+            self._settings_page.taxonomy_changed.connect(
+                self._on_taxonomy_changed
             )
         self._nav.currentRowChanged.connect(self._on_nav_changed)
         # v1.2：恢复上次页面；动效偏好；全局快捷键
@@ -643,6 +651,18 @@ class MainWindow(QMainWindow):
             if callable(refresh):
                 refresh()
         self._update_reminder_badge()
+
+    def _on_taxonomy_changed(self) -> None:
+        """Refresh taxonomy-backed filters and visible metadata after CRUD."""
+        refresh_taxonomy = getattr(self._overview, "refresh_taxonomy", None)
+        if callable(refresh_taxonomy):
+            refresh_taxonomy()
+        else:
+            self._overview.refresh()
+        self._goal_center.refresh()
+        refresh = getattr(self._recurring_page, "refresh", None)
+        if callable(refresh):
+            refresh()
 
     def refresh_all_pages(self) -> None:
         """恢复备份等全局数据变化后，刷新全部页面。"""

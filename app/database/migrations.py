@@ -7,7 +7,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 
+from app.config.paths import get_backups_dir, get_database_path
 from app.database.connection import Database
 from app.utils.logger import get_logger
 
@@ -358,6 +360,97 @@ CREATE INDEX IF NOT EXISTS idx_task_reflections_week
 ON task_reflections(week_start, week_end)
 """
 
+# v1.3: shared categories and tags for tasks, goals, and recurrence templates.
+# Deleting a category falls back to uncategorized; deleting a tag only removes
+# associations and never deletes a business entity.
+_CREATE_CATEGORIES_TABLE = """
+CREATE TABLE IF NOT EXISTS categories (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    name       TEXT NOT NULL COLLATE NOCASE UNIQUE
+               CHECK (length(trim(name)) > 0),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+)
+"""
+
+_CREATE_TAGS_TABLE = """
+CREATE TABLE IF NOT EXISTS tags (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    name       TEXT NOT NULL COLLATE NOCASE UNIQUE
+               CHECK (length(trim(name)) > 0),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+)
+"""
+
+_ADD_TASK_CATEGORY_ID = (
+    "ALTER TABLE tasks ADD COLUMN category_id INTEGER "
+    "REFERENCES categories(id) ON DELETE SET NULL"
+)
+_ADD_GOAL_CATEGORY_ID = (
+    "ALTER TABLE goals ADD COLUMN category_id INTEGER "
+    "REFERENCES categories(id) ON DELETE SET NULL"
+)
+_ADD_RECURRENCE_RULE_CATEGORY_ID = (
+    "ALTER TABLE recurrence_rules ADD COLUMN category_id INTEGER "
+    "REFERENCES categories(id) ON DELETE SET NULL"
+)
+
+_CREATE_TASKS_CATEGORY_INDEX = """
+CREATE INDEX IF NOT EXISTS idx_tasks_category_id ON tasks(category_id)
+"""
+_CREATE_GOALS_CATEGORY_INDEX = """
+CREATE INDEX IF NOT EXISTS idx_goals_category_id ON goals(category_id)
+"""
+_CREATE_RECURRENCE_RULES_CATEGORY_INDEX = """
+CREATE INDEX IF NOT EXISTS idx_recurrence_rules_category_id
+ON recurrence_rules(category_id)
+"""
+
+_CREATE_TASK_TAG_LINKS_TABLE = """
+CREATE TABLE IF NOT EXISTS task_tag_links (
+    task_id    INTEGER NOT NULL,
+    tag_id     INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (task_id, tag_id),
+    FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE,
+    FOREIGN KEY (tag_id) REFERENCES tags(id) ON DELETE CASCADE
+)
+"""
+
+_CREATE_GOAL_TAG_LINKS_TABLE = """
+CREATE TABLE IF NOT EXISTS goal_tag_links (
+    goal_id    INTEGER NOT NULL,
+    tag_id     INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (goal_id, tag_id),
+    FOREIGN KEY (goal_id) REFERENCES goals(id) ON DELETE CASCADE,
+    FOREIGN KEY (tag_id) REFERENCES tags(id) ON DELETE CASCADE
+)
+"""
+
+_CREATE_RECURRENCE_RULE_TAG_LINKS_TABLE = """
+CREATE TABLE IF NOT EXISTS recurrence_rule_tag_links (
+    rule_id    INTEGER NOT NULL,
+    tag_id     INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (rule_id, tag_id),
+    FOREIGN KEY (rule_id) REFERENCES recurrence_rules(id) ON DELETE CASCADE,
+    FOREIGN KEY (tag_id) REFERENCES tags(id) ON DELETE CASCADE
+)
+"""
+
+_CREATE_TASK_TAG_LINKS_TAG_INDEX = """
+CREATE INDEX IF NOT EXISTS idx_task_tag_links_tag_id ON task_tag_links(tag_id)
+"""
+_CREATE_GOAL_TAG_LINKS_TAG_INDEX = """
+CREATE INDEX IF NOT EXISTS idx_goal_tag_links_tag_id ON goal_tag_links(tag_id)
+"""
+_CREATE_RECURRENCE_RULE_TAG_LINKS_TAG_INDEX = """
+CREATE INDEX IF NOT EXISTS idx_recurrence_rule_tag_links_tag_id
+ON recurrence_rule_tag_links(tag_id)
+"""
+
 
 @dataclass(frozen=True)
 class Migration:
@@ -460,6 +553,26 @@ MIGRATIONS: tuple[Migration, ...] = (
             _CREATE_TASK_REFLECTIONS_WEEK_INDEX,
         ),
     ),
+    Migration(
+        version=10,
+        description="增加任务、目标与周期模板的分类和标签",
+        statements=(
+            _CREATE_CATEGORIES_TABLE,
+            _CREATE_TAGS_TABLE,
+            _ADD_TASK_CATEGORY_ID,
+            _ADD_GOAL_CATEGORY_ID,
+            _ADD_RECURRENCE_RULE_CATEGORY_ID,
+            _CREATE_TASKS_CATEGORY_INDEX,
+            _CREATE_GOALS_CATEGORY_INDEX,
+            _CREATE_RECURRENCE_RULES_CATEGORY_INDEX,
+            _CREATE_TASK_TAG_LINKS_TABLE,
+            _CREATE_GOAL_TAG_LINKS_TABLE,
+            _CREATE_RECURRENCE_RULE_TAG_LINKS_TABLE,
+            _CREATE_TASK_TAG_LINKS_TAG_INDEX,
+            _CREATE_GOAL_TAG_LINKS_TAG_INDEX,
+            _CREATE_RECURRENCE_RULE_TAG_LINKS_TAG_INDEX,
+        ),
+    ),
 )
 
 
@@ -470,8 +583,51 @@ def get_current_version(db: Database) -> int:
     return int(row["version"])
 
 
+def _migration_backup_directory(db: Database) -> Path:
+    """Use the normal backup root for the user DB and a local path for tests."""
+    try:
+        is_user_database = db.path.resolve() == get_database_path().resolve()
+    except OSError:
+        is_user_database = False
+    if is_user_database:
+        return get_backups_dir() / "migration"
+    return db.path.parent / "migration_backups"
+
+
+def _has_existing_schema(db: Database) -> bool:
+    return db.query_one(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+        "AND name NOT LIKE 'sqlite_%' LIMIT 1"
+    ) is not None
+
+
+def _schema_migrations_exists(db: Database) -> bool:
+    return db.query_one(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+        "AND name = 'schema_migrations'"
+    ) is not None
+
+
+def _backup_before_migration(db: Database, current: int, target: int) -> Path:
+    directory = _migration_backup_directory(db)
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    destination = directory / (
+        f"{db.path.stem}_schema_v{current}_before_v{target}_{stamp}.sqlite3"
+    )
+    db.backup_to(destination)
+    logger.info("迁移前数据库备份已创建: %s", destination)
+    return destination
+
+
 def apply_migrations(db: Database) -> None:
     """应用所有未执行的迁移；每个版本均在独立事务中原子执行。"""
+    latest = max((migration.version for migration in MIGRATIONS), default=0)
+    had_schema = _has_existing_schema(db)
+    current = get_current_version(db) if _schema_migrations_exists(db) else 0
+    if had_schema and current < latest:
+        # A failed backup blocks migration so the original remains authoritative.
+        _backup_before_migration(db, current, latest)
+
     with db.transaction() as conn:
         conn.execute(_CREATE_MIGRATIONS_TABLE)
 

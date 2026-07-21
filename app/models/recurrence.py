@@ -57,6 +57,8 @@ class RecurrenceRule:
     paused_at: datetime | None = None
     archived_at: datetime | None = None
     goal_ids: tuple[int, ...] = field(default=())
+    category_id: int | None = None
+    tag_ids: tuple[int, ...] = field(default=())
 
     @property
     def is_active(self) -> bool:

@@ -6,7 +6,7 @@ from app.database.migrations import MIGRATIONS, apply_migrations, get_current_ve
 
 
 def test_migrations_applied(db):
-    assert get_current_version(db) == 9
+    assert get_current_version(db) == 10
     table_names = {
         row["name"] for row in db.query_all(
             "SELECT name FROM sqlite_master WHERE type = 'table'"
@@ -61,7 +61,7 @@ def test_v01_schema_upgrades_without_losing_tasks(tmp_path):
         )
 
     apply_migrations(database)
-    assert get_current_version(database) == 9
+    assert get_current_version(database) == 10
     row = database.query_one("SELECT * FROM tasks WHERE title = '旧任务'")
     assert row is not None
     assert row["original_due_date"] is None
@@ -78,7 +78,7 @@ def test_v01_schema_upgrades_without_losing_tasks(tmp_path):
     apply_migrations(database)
     assert [row["version"] for row in database.query_all(
         "SELECT version FROM schema_migrations ORDER BY version"
-    ) ] == [1, 2, 3, 4, 5, 6, 7, 8, 9]
+    ) ] == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     assert database.query_one("SELECT COUNT(*) AS n FROM tasks")["n"] == 1
     database.close()
 
@@ -86,9 +86,9 @@ def test_v01_schema_upgrades_without_losing_tasks(tmp_path):
 def test_migrations_are_idempotent(db):
     apply_migrations(db)
     apply_migrations(db)
-    assert get_current_version(db) == 9
+    assert get_current_version(db) == 10
     rows = db.query_all("SELECT version FROM schema_migrations ORDER BY version")
-    assert [row["version"] for row in rows ] == [1, 2, 3, 4, 5, 6, 7, 8, 9]
+    assert [row["version"] for row in rows ] == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
 
 
 def test_v2_indexes_and_foreign_keys_exist(db):
@@ -143,7 +143,7 @@ def test_migration_records_metadata(db):
     rows = db.query_all(
         "SELECT version, description, applied_at FROM schema_migrations ORDER BY version"
     )
-    assert [row["version"] for row in rows ] == [1, 2, 3, 4, 5, 6, 7, 8, 9]
+    assert [row["version"] for row in rows ] == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     assert all(row["description"] and row["applied_at"] for row in rows)
 
 def test_v02_schema_upgrades_to_v03_without_data_loss(tmp_path):
@@ -202,7 +202,7 @@ def test_v02_schema_upgrades_to_v03_without_data_loss(tmp_path):
         )
 
     apply_migrations(database)
-    assert get_current_version(database) == 9
+    assert get_current_version(database) == 10
     assert database.query_one("SELECT title FROM tasks")["title"] == "v0.2 任务"
     assert database.query_one("SELECT COUNT(*) AS n FROM task_delay_history")["n"] == 1
     assert database.query_one("SELECT COUNT(*) AS n FROM task_overdue_events")["n"] == 1
@@ -212,7 +212,7 @@ def test_v02_schema_upgrades_to_v03_without_data_loss(tmp_path):
     apply_migrations(database)
     assert [row["version"] for row in database.query_all(
         "SELECT version FROM schema_migrations ORDER BY version"
-    )] == [1, 2, 3, 4, 5, 6, 7, 8, 9]
+    )] == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     database.close()
 
 def test_v03_schema_upgrades_to_v031_without_data_loss(tmp_path):
@@ -282,7 +282,7 @@ def test_v03_schema_upgrades_to_v031_without_data_loss(tmp_path):
         )
 
     apply_migrations(database)
-    assert get_current_version(database) == 9
+    assert get_current_version(database) == 10
     assert database.query_one("SELECT title FROM tasks WHERE id = ?", (task_id,))[
         "title"
     ] == "原任务"
@@ -302,7 +302,7 @@ def test_v03_schema_upgrades_to_v031_without_data_loss(tmp_path):
     apply_migrations(database)
     assert [row["version"] for row in database.query_all(
         "SELECT version FROM schema_migrations ORDER BY version"
-    )] == [1, 2, 3, 4, 5, 6, 7, 8, 9]
+    )] == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     assert database.query_one("SELECT COUNT(*) AS n FROM tasks")["n"] == 1
     assert database.query_one("SELECT COUNT(*) AS n FROM goals")["n"] == 1
     database.close()
@@ -394,7 +394,7 @@ def test_v042_schema_upgrades_to_v05_with_planned_fields(tmp_path):
         )
 
     apply_migrations(database)
-    assert get_current_version(database) == 9
+    assert get_current_version(database) == 10
 
     # 计划字段已补齐，旧任务默认 NULL，不复制截止日期
     columns = {
@@ -435,7 +435,7 @@ def test_v042_schema_upgrades_to_v05_with_planned_fields(tmp_path):
     apply_migrations(database)
     assert [row["version"] for row in database.query_all(
         "SELECT version FROM schema_migrations ORDER BY version"
-    )] == [1, 2, 3, 4, 5, 6, 7, 8, 9]
+    )] == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     assert database.query_one("SELECT COUNT(*) AS n FROM tasks")["n"] == 2
     database.close()
 
@@ -502,7 +502,7 @@ def test_v05_schema_upgrades_to_v06_with_recurrence(tmp_path):
         )
 
     apply_migrations(database)
-    assert get_current_version(database) == 9
+    assert get_current_version(database) == 10
 
     # 新表创建成功
     tables = {
@@ -552,7 +552,7 @@ def test_v05_schema_upgrades_to_v06_with_recurrence(tmp_path):
     apply_migrations(database)
     assert [row["version"] for row in database.query_all(
         "SELECT version FROM schema_migrations ORDER BY version"
-    )] == [1, 2, 3, 4, 5, 6, 7, 8, 9]
+    )] == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     database.close()
 
 
@@ -595,7 +595,7 @@ def test_v07_schema_upgrades_to_v08_with_reminders(tmp_path):
         ).lastrowid
 
     apply_migrations(database)
-    assert get_current_version(database) == 9
+    assert get_current_version(database) == 10
 
     tables = {
         row["name"] for row in database.query_all(
@@ -646,7 +646,7 @@ def test_v07_schema_upgrades_to_v08_with_reminders(tmp_path):
     apply_migrations(database)
     assert [row["version"] for row in database.query_all(
         "SELECT version FROM schema_migrations ORDER BY version"
-    )] == [1, 2, 3, 4, 5, 6, 7, 8, 9]
+    )] == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     database.close()
 
 
@@ -697,7 +697,7 @@ def test_v08_schema_upgrades_to_v09_with_review_tables(tmp_path):
         )
 
     apply_migrations(database)
-    assert get_current_version(database) == 9
+    assert get_current_version(database) == 10
 
     tables = {
         row["name"] for row in database.query_all(
@@ -753,7 +753,7 @@ def test_v08_schema_upgrades_to_v09_with_review_tables(tmp_path):
     apply_migrations(database)
     assert [row["version"] for row in database.query_all(
         "SELECT version FROM schema_migrations ORDER BY version"
-    )] == [1, 2, 3, 4, 5, 6, 7, 8, 9]
+    )] == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     database.close()
 
 
@@ -827,7 +827,7 @@ def test_v031_schema_upgrades_to_v04_without_data_loss(tmp_path):
         )
 
     apply_migrations(database)
-    assert get_current_version(database) == 9
+    assert get_current_version(database) == 10
     assert database.query_one(
         "SELECT name FROM sqlite_master WHERE type='table'"
         " AND name='task_dependencies'"
@@ -854,6 +854,6 @@ def test_v031_schema_upgrades_to_v04_without_data_loss(tmp_path):
     apply_migrations(database)
     assert [row["version"] for row in database.query_all(
         "SELECT version FROM schema_migrations ORDER BY version"
-    )] == [1, 2, 3, 4, 5, 6, 7, 8, 9]
+    )] == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     assert database.query_one("SELECT COUNT(*) AS n FROM tasks")["n"] == 1
     database.close()

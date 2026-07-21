@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from datetime import date, datetime, time
+from typing import TYPE_CHECKING
 
 from app.database.connection import Database
 from app.models.goal import Goal
@@ -11,6 +12,10 @@ from app.models.recurrence import (
     RecurrenceStatus,
     RecurrenceType,
 )
+if TYPE_CHECKING:
+    from app.database.repositories.taxonomy_repository import TaxonomyRepository
+
+
 
 _DATETIME_FORMAT = "%Y-%m-%d %H:%M:%S"
 
@@ -19,8 +24,8 @@ INSERT INTO recurrence_rules (
     title, description, importance, recurrence_type,
     start_date, end_date, weekly_days_json, monthly_day,
     planned_time, due_offset_days, due_time, status,
-    created_at, updated_at, paused_at, archived_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    created_at, updated_at, paused_at, archived_at, category_id
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 """
 
 _UPDATE_SQL = """
@@ -28,7 +33,7 @@ UPDATE recurrence_rules SET
     title = ?, description = ?, importance = ?, recurrence_type = ?,
     start_date = ?, end_date = ?, weekly_days_json = ?, monthly_day = ?,
     planned_time = ?, due_offset_days = ?, due_time = ?, status = ?,
-    created_at = ?, updated_at = ?, paused_at = ?, archived_at = ?
+    created_at = ?, updated_at = ?, paused_at = ?, archived_at = ?, category_id = ?
 WHERE id = ?
 """
 
@@ -67,6 +72,7 @@ def _rule_params(rule: RecurrenceRule) -> tuple:
         _dt_to_str(rule.updated_at),
         _dt_to_str(rule.paused_at),
         _dt_to_str(rule.archived_at),
+        rule.category_id,
     )
 
 
@@ -97,35 +103,70 @@ def _row_to_rule(row) -> RecurrenceRule:
         updated_at=_str_to_dt(row["updated_at"]),
         paused_at=_str_to_dt(row["paused_at"]),
         archived_at=_str_to_dt(row["archived_at"]),
+        category_id=(
+            int(row["category_id"]) if row["category_id"] is not None else None
+        ),
     )
 
 
 class RecurrenceRuleRepository:
-    def __init__(self, db: Database):
+    def __init__(
+        self,
+        db: Database,
+        taxonomy_repository: "TaxonomyRepository | None" = None,
+    ):
         self._db = db
+        self._taxonomy_repo = taxonomy_repository
+
+    def _hydrate_rules(
+        self, rules: list[RecurrenceRule]
+    ) -> list[RecurrenceRule]:
+        if self._taxonomy_repo is None or not rules:
+            return rules
+        tag_map = self._taxonomy_repo.tag_map(
+            "recurrence_rule", [rule.id for rule in rules]
+        )
+        for rule in rules:
+            rule.tag_ids = tuple(tag.id for tag in tag_map.get(rule.id, ()))
+        return rules
 
     # ---------- 规则 CRUD ----------
 
-    def insert(self, rule: RecurrenceRule, goal_ids=()) -> RecurrenceRule:
+    def insert(self, rule: RecurrenceRule, goal_ids=(), tag_ids=()) -> RecurrenceRule:
         with self._db.transaction() as conn:
             cursor = conn.execute(_INSERT_SQL, _rule_params(rule))
             rule.id = cursor.lastrowid
             self._replace_goal_links(conn, rule.id, goal_ids, rule.created_at)
+            if self._taxonomy_repo is not None:
+                self._taxonomy_repo.replace_recurrence_rule_tags_in_transaction(
+                    conn, rule.id, tag_ids, rule.created_at
+                )
+            elif tag_ids:
+                raise ValueError("周期规则标签仓储尚未配置。")
+            rule.tag_ids = tuple(tag_ids)
         return rule
 
-    def update(self, rule: RecurrenceRule, goal_ids=None) -> None:
+    def update(self, rule: RecurrenceRule, goal_ids=None, tag_ids=None) -> None:
         with self._db.transaction() as conn:
             conn.execute(_UPDATE_SQL, _rule_params(rule) + (rule.id,))
             if goal_ids is not None:
                 self._replace_goal_links(
                     conn, rule.id, goal_ids, rule.updated_at
                 )
+            if tag_ids is not None:
+                if self._taxonomy_repo is None:
+                    raise ValueError("周期规则标签仓储尚未配置。")
+                self._taxonomy_repo.replace_recurrence_rule_tags_in_transaction(
+                    conn, rule.id, tag_ids, rule.updated_at
+                )
+                rule.tag_ids = tuple(tag_ids)
+
 
     def get(self, rule_id: int) -> RecurrenceRule | None:
         row = self._db.query_one(
             "SELECT * FROM recurrence_rules WHERE id = ?", (rule_id,)
         )
-        return _row_to_rule(row) if row is not None else None
+        return self._hydrate_rules([_row_to_rule(row)])[0] if row is not None else None
 
     def list_rules(
         self, include_archived: bool = False
@@ -134,14 +175,14 @@ class RecurrenceRuleRepository:
         if not include_archived:
             sql += " WHERE status != 'archived'"
         sql += " ORDER BY status ASC, start_date ASC, id ASC"
-        return [_row_to_rule(row) for row in self._db.query_all(sql)]
+        return self._hydrate_rules([_row_to_rule(row) for row in self._db.query_all(sql)])
 
     def list_active_rules(self) -> list[RecurrenceRule]:
         rows = self._db.query_all(
             "SELECT * FROM recurrence_rules WHERE status = 'active'"
             " ORDER BY start_date ASC, id ASC"
         )
-        return [_row_to_rule(row) for row in rows]
+        return self._hydrate_rules([_row_to_rule(row) for row in rows])
 
     def get_rules_for_ids(self, rule_ids) -> dict[int, RecurrenceRule]:
         ids = tuple({int(rule_id) for rule_id in rule_ids})
@@ -152,7 +193,8 @@ class RecurrenceRuleRepository:
             f"SELECT * FROM recurrence_rules WHERE id IN ({placeholders})",
             ids,
         )
-        return {int(row["id"]): _row_to_rule(row) for row in rows}
+        rules = self._hydrate_rules([_row_to_rule(row) for row in rows])
+        return {rule.id: rule for rule in rules}
 
     # ---------- 目标关联 ----------
 

@@ -50,11 +50,17 @@ from app.ui.theme import (
 )
 from app.ui.widgets.decorations import PageTitleRule
 from app.ui.widgets.scale_control import UiScaleControl
+from app.ui.widgets.taxonomy_controls import (
+    TaxonomyFilterBar,
+    category_badge_text,
+    tag_badges_text,
+)
 from app.utils.dates import format_plan_text
 
 _COLUMNS = (
     "状态", "标题", "关联目标", "描述", "截止日期", "截止时间",
     "计划", "延期", "依赖", "重要程度", "创建时间", "最后修改",
+    "分类", "标签",
 )
 _DESC_SUMMARY_LEN = 24
 # 逾期行：砖红风险色优先于星级背景（状态高于重要性）
@@ -128,10 +134,13 @@ class TaskOverviewPage(QWidget):
         self._dependency_service = dependency_service
         self._scale_manager = scale_manager
         self._recurring_service = recurring_service
+        self._taxonomy = getattr(service, "taxonomy", None)
         self._settings = settings_store
         self._row_tasks: list[Task] = []
         self._task_goals: dict[int, list[Goal]] = {}
         self._recurrence_labels: dict[int, str] = {}
+        self._task_categories = {}
+        self._task_tags = {}
         self._dependency_summaries: dict[int, TaskDependencySummary] = {}
         # 批量选择：按 task_id 记录，筛选 / 排序 / 刷新后不串行
         self._checked_ids: set[int] = set()
@@ -139,6 +148,7 @@ class TaskOverviewPage(QWidget):
         self._display_now = service.current_time()
         self._descending = DEFAULT_SORT_DESCENDING[TaskSortKey.DUE_DATE]
         self._build_ui()
+        self._refresh_taxonomy_options()
         # v1.2：恢复上次筛选 / 排序 / 列宽（损坏时保持默认）
         self._restore_view_state()
         self.refresh()
@@ -146,8 +156,9 @@ class TaskOverviewPage(QWidget):
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(28, 24, 28, 24)
-        layout.setSpacing(14)
+        # 分类筛选增加一行后压缩纵向留白，紧凑窗口仍能完整显示任务行。
+        layout.setContentsMargins(28, 16, 28, 16)
+        layout.setSpacing(8)
 
         header = QHBoxLayout()
         title = QLabel("任务总览")
@@ -239,6 +250,11 @@ class TaskOverviewPage(QWidget):
             hint2.setObjectName("faintLabel")
             toolbar.addWidget(hint2)
         layout.addLayout(toolbar)
+        self._taxonomy_filter = TaxonomyFilterBar()
+        self._taxonomy_filter.setVisible(self._taxonomy is not None)
+        self._taxonomy_filter.filters_changed.connect(self._on_filters_changed)
+        layout.addWidget(self._taxonomy_filter)
+
 
         actions = QHBoxLayout()
         actions.setSpacing(7)
@@ -376,6 +392,9 @@ class TaskOverviewPage(QWidget):
                 combo.blockSignals(True)
                 combo.setCurrentIndex(0)
                 combo.blockSignals(False)
+        self._taxonomy_filter.blockSignals(True)
+        self._taxonomy_filter.clear_filters()
+        self._taxonomy_filter.blockSignals(False)
         self._on_filters_changed()
 
     # ---------- v1.2：筛选 / 排序 / 列宽记忆 ----------
@@ -449,6 +468,22 @@ class TaskOverviewPage(QWidget):
     def _update_direction_button(self) -> None:
         self._direction_btn.setText("↓ 降序" if self._descending else "↑ 升序")
 
+    def _refresh_taxonomy_options(self) -> None:
+        if self._taxonomy is None or not hasattr(self, "_taxonomy_filter"):
+            return
+        try:
+            categories = self._taxonomy.list_categories()
+            tags = self._taxonomy.list_tags()
+        except DatabaseError as exc:
+            QMessageBox.warning(self, "加载分类与标签失败", str(exc))
+            return
+        self._taxonomy_filter.set_options(categories, tags)
+
+    def refresh_taxonomy(self) -> None:
+        """Reload taxonomy options after the management dialog changes them."""
+        self._refresh_taxonomy_options()
+        self.refresh()
+
     def refresh(self) -> None:
         now = self._service.current_time()
         try:
@@ -458,12 +493,36 @@ class TaskOverviewPage(QWidget):
                 descending=self._descending,
                 now=now,
                 source=self._current_source(),
+                keyword=(
+                    self._taxonomy_filter.keyword if self._taxonomy else None
+                ),
+                category_filter=(
+                    self._taxonomy_filter.category_filter
+                    if self._taxonomy else None
+                ),
+                tag_ids=(
+                    self._taxonomy_filter.selected_tag_ids
+                    if self._taxonomy else ()
+                ),
             )
         except (TaskServiceError, DatabaseError, ValueError) as exc:
             QMessageBox.warning(self, "加载失败", str(exc))
             return
         self._display_now = now
         self._row_tasks = tasks
+        entity_ids = [task.id for task in tasks]
+        try:
+            if self._taxonomy is not None:
+                self._task_categories = self._taxonomy.category_map(
+                    "task", entity_ids
+                )
+                self._task_tags = self._taxonomy.tag_map("task", entity_ids)
+            else:
+                self._task_categories = {}
+                self._task_tags = {}
+        except DatabaseError as exc:
+            QMessageBox.warning(self, "加载分类与标签失败", str(exc))
+            return
         # 刷新后：仍可见的任务保持选择，已消失（删除或被筛掉）的自动移除
         self._checked_ids &= {task.id for task in tasks}
         self._table.clearSelection()
@@ -533,6 +592,14 @@ class TaskOverviewPage(QWidget):
             f"{importance_stars(task.importance)} {importance_label(task.importance)}",
             task.created_at.strftime("%Y-%m-%d %H:%M"),
             task.updated_at.strftime("%Y-%m-%d %H:%M"),
+            category_badge_text(
+                self._task_categories[task.id].name
+                if self._task_categories.get(task.id) is not None
+                else None
+            ),
+            tag_badges_text(
+                tag.name for tag in self._task_tags.get(task.id, ())
+            ),
         )
         # 文字配色只保留两种特殊情况：已逾期整行红字、已完成置灰降噪；
         # 其余一律正常字体，重要程度完全交给行底色（状态优先，
