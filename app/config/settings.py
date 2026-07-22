@@ -36,6 +36,7 @@ _REDUCE_MOTION_KEY = "reduce_motion"
 REDUCE_MOTION_DEFAULT = False
 _UI_STATE_KEY = "ui_state"
 UI_STATE_KEYS: tuple[str, ...] = (
+    "last_page_key",             # stable navigation key
     "window_geometry",           # 窗口几何（base64 文本）
     "window_maximized",          # 是否最大化
     "last_page_id",              # 上次页面（导航行号）

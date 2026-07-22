@@ -208,6 +208,7 @@ class TaskDependencyRepository:
         rows = self._db.query_all(
             "SELECT predecessor_task_id, successor_task_id"
             " FROM task_dependencies"
+            " ORDER BY predecessor_task_id, successor_task_id"
         )
         return [
             (int(row["predecessor_task_id"]), int(row["successor_task_id"]))

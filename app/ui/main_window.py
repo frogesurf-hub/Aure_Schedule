@@ -36,6 +36,7 @@ from app.ui.pages.repentance_page import RepentancePage
 from app.ui.pages.settings_page import SettingsPage
 from app.ui.pages.task_overview_page import TaskOverviewPage
 from app.ui.pages.weekly_review_page import WeeklyReviewPage
+from app.ui.pages.workflow_page import WorkflowPage
 from app.ui.scaling import UiScaleManager, spx
 from app.ui.tray_controller import TrayController
 from app.ui.widgets.decorations import BRAND_DIVIDER_SVG, BotanicalOrnament
@@ -51,7 +52,11 @@ _TRAY_HINT_TEXT = (
 
 NAV_ITEMS = (
     "首页", "提醒中心", "任务总览", "日历计划", "周期任务",
-    "目标中心", "周总结", "忏悔页", "设置",
+    "目标中心", "周总结", "忏悔页", "任务工作流", "设置",
+)
+NAV_KEYS = (
+    "dashboard", "reminders", "overview", "calendar", "recurring",
+    "goals", "weekly", "repentance", "workflow", "settings",
 )
 # 各页面在 stack / nav 中的固定索引，供导航跳转使用
 NAV_REMINDER = 1
@@ -61,7 +66,8 @@ NAV_RECURRING = 4
 NAV_GOALS = 5
 NAV_WEEKLY = 6
 NAV_REPENTANCE = 7
-NAV_SETTINGS = 8
+NAV_WORKFLOW = 8
+NAV_SETTINGS = 9
 _SIDEBAR_WIDTH = 188
 
 
@@ -82,6 +88,7 @@ class MainWindow(QMainWindow):
         schema_version=None,
         startup_service=None,
         taxonomy_service=None,
+        workflow_service=None,
     ):
         super().__init__()
         self._service = service
@@ -94,6 +101,7 @@ class MainWindow(QMainWindow):
         self._weekly_review_service = weekly_review_service
         self._reflection_service = reflection_service
         self._taxonomy_service = taxonomy_service
+        self._workflow_service = workflow_service
         # 通知降级链（v1.1 修正）：原生 Windows 通知 → 托盘气泡 →
         # 应用内 Toast（仅窗口可见时）。托盘此刻尚未创建，
         # 回调在发送时才解析 self._tray，避免构造顺序耦合。
@@ -204,6 +212,17 @@ class MainWindow(QMainWindow):
             scale_manager=scale_manager,
             settings_store=settings_store,
         )
+        self._workflow_page = (
+            WorkflowPage(
+                workflow_service,
+                service,
+                dependency_service,
+                recurring_service=recurring_service,
+                scale_manager=scale_manager,
+            )
+            if workflow_service is not None and dependency_service is not None
+            else PlaceholderPage("任务工作流", scale_manager=scale_manager)
+        )
         self._stack.addWidget(self._dashboard)        # 0 首页
         self._stack.addWidget(self._reminder_center)  # 1 提醒中心
         self._stack.addWidget(self._overview)          # 2 任务总览
@@ -212,7 +231,8 @@ class MainWindow(QMainWindow):
         self._stack.addWidget(self._goal_center)       # 5 目标中心
         self._stack.addWidget(self._weekly_page)       # 6 周总结
         self._stack.addWidget(self._repentance_page)   # 7 忏悔页
-        self._stack.addWidget(self._settings_page)     # 8 设置
+        self._stack.addWidget(self._workflow_page)     # 8 任务工作流
+        self._stack.addWidget(self._settings_page)     # 9 设置
         root.addWidget(self._stack, 1)
 
         self.setCentralWidget(central)
@@ -243,6 +263,13 @@ class MainWindow(QMainWindow):
         self._overview.view_rule_requested.connect(self._on_view_rule)
         # 批量删除后刷新其他相关页面（v1.0.1；总览自身已刷新）
         self._overview.tasks_changed.connect(self._on_overview_tasks_changed)
+        if workflow_service is not None and dependency_service is not None:
+            self._workflow_page.tasks_changed.connect(
+                self._on_workflow_tasks_changed
+            )
+            self._workflow_page.dependencies_changed.connect(
+                self._on_workflow_dependencies_changed
+            )
         # 日历拖动改期后刷新任务总览 / 首页（日历自身已刷新）
         self._calendar.tasks_changed.connect(self._on_calendar_tasks_changed)
         # 周总结 / 忏悔页（v0.9）：首页跳转与任务变化后的跨页刷新
@@ -317,9 +344,17 @@ class MainWindow(QMainWindow):
             )
         initial_row = 0
         if settings_store is not None:
-            saved_row = settings_store.get_ui_state("last_page_id")
-            if isinstance(saved_row, int) and 0 <= saved_row < len(NAV_ITEMS):
-                initial_row = saved_row
+            saved_key = settings_store.get_ui_state("last_page_key")
+            if isinstance(saved_key, str) and saved_key in NAV_KEYS:
+                initial_row = NAV_KEYS.index(saved_key)
+            else:
+                saved_row = settings_store.get_ui_state("last_page_id")
+                if isinstance(saved_row, int):
+                    if saved_row == 8:
+                        # v1.3 的索引 8 是设置页。
+                        initial_row = NAV_SETTINGS
+                    elif 0 <= saved_row < len(NAV_ITEMS):
+                        initial_row = saved_row
         self._nav.setCurrentRow(initial_row)
         self._install_shortcuts()
         self._update_reminder_badge()
@@ -422,6 +457,11 @@ class MainWindow(QMainWindow):
             self._settings_store.set_ui_state(
                 "last_page_id", self._nav.currentRow()
             )
+            row = self._nav.currentRow()
+            if 0 <= row < len(NAV_KEYS):
+                self._settings_store.set_ui_state(
+                    "last_page_key", NAV_KEYS[row]
+                )
         except Exception:
             logger.exception("窗口状态保存失败（不影响退出）")
 
@@ -613,6 +653,7 @@ class MainWindow(QMainWindow):
             self._dashboard, self._overview, self._calendar,
             self._reminder_center, self._goal_center,
             self._weekly_page, self._repentance_page,
+            self._workflow_page,
         ):
             page.refresh()
         self._update_reminder_badge()
@@ -621,6 +662,7 @@ class MainWindow(QMainWindow):
         """日历拖动改期后刷新任务总览与首页（日历自身已刷新）。"""
         self._overview.refresh()
         self._dashboard.refresh()
+        self._workflow_page.refresh()
         self._reminder_center.refresh()
 
     def _on_overview_tasks_changed(self) -> None:
@@ -629,6 +671,7 @@ class MainWindow(QMainWindow):
             self._dashboard, self._calendar, self._recurring_page,
             self._weekly_page, self._repentance_page,
             self._reminder_center,
+            self._workflow_page,
         ):
             refresh = getattr(page, "refresh", None)
             if callable(refresh):
@@ -639,6 +682,7 @@ class MainWindow(QMainWindow):
         self._dashboard.refresh()
         self._overview.refresh()
         self._calendar.refresh()
+        self._workflow_page.refresh()
         self._reminder_center.refresh()
 
     def _on_reminder_center_tasks_changed(self) -> None:
@@ -646,6 +690,7 @@ class MainWindow(QMainWindow):
         for page in (
             self._dashboard, self._overview, self._calendar,
             self._recurring_page, self._weekly_page, self._repentance_page,
+            self._workflow_page,
         ):
             refresh = getattr(page, "refresh", None)
             if callable(refresh):
@@ -663,6 +708,34 @@ class MainWindow(QMainWindow):
         refresh = getattr(self._recurring_page, "refresh", None)
         if callable(refresh):
             refresh()
+        refresh_taxonomy = getattr(
+            self._workflow_page, "refresh_taxonomy", None
+        )
+        if callable(refresh_taxonomy):
+            refresh_taxonomy()
+
+    def _on_workflow_tasks_changed(self) -> None:
+        """Workflow task edits refresh every task-backed page."""
+        for page in (
+            self._dashboard, self._overview, self._calendar,
+            self._recurring_page, self._reminder_center,
+            self._goal_center, self._weekly_page, self._repentance_page,
+        ):
+            refresh = getattr(page, "refresh", None)
+            if callable(refresh):
+                refresh()
+        self._update_reminder_badge()
+
+    def _on_workflow_dependencies_changed(self) -> None:
+        """Dependency changes affect waiting and reminder summaries."""
+        for page in (
+            self._dashboard, self._overview, self._calendar,
+            self._reminder_center, self._weekly_page, self._repentance_page,
+        ):
+            refresh = getattr(page, "refresh", None)
+            if callable(refresh):
+                refresh()
+        self._update_reminder_badge()
 
     def refresh_all_pages(self) -> None:
         """恢复备份等全局数据变化后，刷新全部页面。"""

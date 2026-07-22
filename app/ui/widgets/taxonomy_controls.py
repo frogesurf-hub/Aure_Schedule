@@ -283,6 +283,15 @@ class TaxonomyFilterBar(QWidget):
         """Return a copy of selected tag IDs (matching any selected tag)."""
         return set(self._selected_tag_ids)
 
+    def set_clear_button_visible(self, visible: bool) -> None:
+        """Let composite filter pages provide one unified clear action."""
+        self._clear_button.setVisible(bool(visible))
+
+    def focus_keyword(self) -> None:
+        """Focus and select the keyword field for Ctrl+F integrations."""
+        self._keyword_edit.setFocus()
+        self._keyword_edit.selectAll()
+
     def set_options(
         self,
         categories: Iterable[_NamedOption],

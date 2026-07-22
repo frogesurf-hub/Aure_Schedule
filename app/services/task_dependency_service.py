@@ -112,6 +112,9 @@ class TaskDependencyService:
         )
 
     # ---------- 查询 ----------
+    def list_all_edges(self) -> list[tuple[int, int]]:
+        return self._repo.list_all_edges()
+
 
     def list_predecessors(self, task_id: int) -> list[Task]:
         self._must_get(task_id)
