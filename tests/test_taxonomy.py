@@ -57,7 +57,7 @@ def _create_scoped_object(
 
 
 def test_schema_v10_tables_columns_indexes_and_foreign_keys(db):
-    assert get_current_version(db) == 10
+    assert get_current_version(db) == max(item.version for item in MIGRATIONS)
     tables = {
         row["name"]
         for row in db.query_all(
@@ -443,7 +443,7 @@ def test_v9_upgrade_preserves_data_and_creates_pre_migration_backup(tmp_path):
         )
 
     apply_migrations(database)
-    assert get_current_version(database) == 10
+    assert get_current_version(database) == max(item.version for item in MIGRATIONS)
     row = database.query_one(
         "SELECT title, category_id FROM tasks WHERE title = '旧任务'"
     )

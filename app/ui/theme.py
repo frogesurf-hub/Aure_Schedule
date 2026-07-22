@@ -41,6 +41,7 @@ COLOR_TEXT = "#2C211B"           # 主文字 / 墨水（深褐近黑）
 COLOR_TEXT_MUTED = "#655548"     # 次级文字（暖灰褐）
 COLOR_TEXT_FAINT = "#8B7968"     # 弱提示文字
 COLOR_TEXT_COMPLETED = "#7A746B"  # 已完成任务降噪文字
+COLOR_TEXT_ON_DARK = "#FFF4DC"  # 深色背景上的高对比暖白文字
 COLOR_CARD_BORDER = "#C7AE87"    # 普通边框（纸张与皮革之间）
 COLOR_DIVIDER = "#D6C1A0"        # 分隔线
 COLOR_FOCUS_BORDER = "#B88624"   # 焦点边框（古金）
@@ -225,6 +226,44 @@ QGraphicsView#dependencyGraph {
     background: transparent;
     border: 1px solid @border; border-radius: 6px;
 }
+QGraphicsView#workflowGraph {
+    background: @input;
+    border: 1px solid @border; border-radius: 7px;
+}
+QFrame#workflowSidePanel {
+    background-color: @card;
+    border: 1px solid @divider;
+    border-radius: 7px;
+}
+QListWidget#workflowCandidateList {
+    background-color: @input;
+    alternate-background-color: @input;
+    color: @text;
+    border: 1px solid @border;
+    border-radius: 6px;
+    padding: 3px;
+    selection-background-color: @greenDeep;
+    selection-color: @onDark;
+}
+QListWidget#workflowCandidateList::item {
+    background-color: @input;
+    color: @text;
+    border-bottom: 1px solid @divider;
+    padding: 7px 6px;
+}
+QListWidget#workflowCandidateList::item:hover:!selected {
+    background-color: @hover;
+    color: @text;
+}
+QListWidget#workflowCandidateList::item:selected,
+QListWidget#workflowCandidateList::item:selected:hover,
+QListWidget#workflowCandidateList::item:selected:!active {
+    background-color: @greenDeep;
+    color: @onDark;
+    border: 2px solid @gold;
+    border-radius: 5px;
+    font-weight: 600;
+}
 QGroupBox {
     border: 1px solid @divider; border-radius: 6px;
     margin-top: 10px; padding: 12px 8px 8px 8px; color: @muted;
@@ -312,7 +351,7 @@ QLineEdit:disabled, QTimeEdit:disabled {
 
 /* 下拉框：整块区域可点击，命中区域清晰、悬停有反馈；
    min-width 防止布局拥挤时文字被压没 */
-QComboBox { min-height: 22px; min-width: 86px; }
+QComboBox { min-height: 22px; min-width: 86px; color: @text; }
 QComboBox:hover { background-color: #F0E2C8; border-color: #A98D66; }
 QComboBox:focus { border-color: @gold; }
 QComboBox:on { background-color: #F0E2C8; border-color: @gold; }
@@ -327,12 +366,19 @@ QComboBox::down-arrow, QDateEdit::down-arrow {
 }
 QComboBox::down-arrow:on { border-top-color: @gold; }
 QComboBox QAbstractItemView {
-    background-color: @card; border: 1px solid @border;
+    background-color: @card; color: @text; border: 1px solid @border;
     selection-background-color: @selected; selection-color: @text; outline: none;
     padding: 4px;
 }
 QComboBox QAbstractItemView::item {
     min-height: 26px; padding: 3px 8px; border-radius: 4px;
+    background-color: @card; color: @text;
+}
+QComboBox QAbstractItemView::item:hover {
+    background-color: @hover; color: @text;
+}
+QComboBox QAbstractItemView::item:selected {
+    background-color: @selected; color: @text; font-weight: 600;
 }
 QDateEdit::drop-down { border: none; width: 26px; }
 QTimeEdit::up-button, QTimeEdit::down-button, QSpinBox::up-button, QSpinBox::down-button {
@@ -376,7 +422,57 @@ QHeaderView::section {
 QTableCornerButton::section { background-color: @paper2; border: none; }
 QListWidget {
     background-color: @input; alternate-background-color: @card;
+    color: @text;
     border: 1px solid @divider; border-radius: 6px;
+    selection-background-color: @selected; selection-color: @text;
+}
+QListWidget::item { color: @text; }
+QListWidget::item:hover { background-color: @hover; color: @text; }
+QListWidget::item:selected,
+QListWidget::item:selected:!active {
+    background-color: @selected; color: @text;
+}
+
+/* 普通菜单不能继承 Windows 深色菜单的黑底和应用深色文字。 */
+QMenu {
+    background-color: @sidebar;
+    color: @surface;
+    border: 1px solid @gold;
+    border-radius: 6px;
+    padding: 5px;
+}
+QMenu::item {
+    background-color: transparent;
+    color: @surface;
+    border-radius: 4px;
+    padding: 7px 24px 7px 12px;
+    margin: 1px;
+}
+QMenu::item:selected {
+    background-color: @gold;
+    color: @sidebar;
+    font-weight: 600;
+}
+QMenu::item:disabled {
+    background-color: transparent;
+    color: #AA9984;
+}
+QMenu::separator {
+    height: 1px;
+    background-color: @green;
+    margin: 4px 8px;
+}
+QMenu::indicator {
+    width: 14px;
+    height: 14px;
+    margin-left: 4px;
+    background-color: transparent;
+    border: 1px solid #BFAE86;
+    border-radius: 3px;
+}
+QMenu::indicator:checked {
+    background-color: @gold;
+    border: 2px solid @surface;
 }
 
 /* ---------- 进度条 / 滚动条 ---------- */
@@ -515,7 +611,7 @@ QCalendarWidget QToolButton {
     background: transparent; color: @text; border-radius: 5px; padding: 4px 8px;
 }
 QCalendarWidget QToolButton:hover { background-color: @hover; }
-QCalendarWidget QMenu { background-color: @card; color: @text; }
+QCalendarWidget QMenu { background-color: @sidebar; color: @surface; }
 QCalendarWidget QSpinBox { background-color: @input; color: @text; }
 QCalendarWidget QAbstractItemView:enabled {
     background-color: @card; color: @text;
@@ -547,6 +643,7 @@ _TOKENS = {
     "@bg": COLOR_BG,
     "@input": COLOR_INPUT_BG,
     "@text": COLOR_TEXT,
+    "@onDark": COLOR_TEXT_ON_DARK,
     "@muted": COLOR_TEXT_MUTED,
     "@faint": COLOR_TEXT_FAINT,
     "@brick": COLOR_OVERDUE_TEXT,

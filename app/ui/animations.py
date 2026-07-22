@@ -9,6 +9,8 @@
 """
 from __future__ import annotations
 
+import weakref
+
 from PySide6.QtCore import QEasingCurve, QPropertyAnimation
 from PySide6.QtWidgets import QGraphicsOpacityEffect, QWidget
 
@@ -62,9 +64,17 @@ def fade_in(widget: QWidget, duration_ms: int = FADE_IN_MS) -> None:
     animation.setEndValue(1.0)
     animation.setEasingCurve(QEasingCurve.Type.OutCubic)
 
-    def _done(w=widget):
-        _clear_effect(w)
-        w.setProperty(_ANIMATION_PROPERTY, None)
+    widget_ref = weakref.ref(widget)
+
+    def _done():
+        current = widget_ref()
+        if current is None:
+            return
+        try:
+            _clear_effect(current)
+            current.setProperty(_ANIMATION_PROPERTY, None)
+        except RuntimeError:
+            pass  # C++ 控件可能已随所属窗口销毁
 
     animation.finished.connect(_done)
     widget.setProperty(_ANIMATION_PROPERTY, animation)
@@ -91,10 +101,17 @@ def fade_out(widget: QWidget, on_done=None,
     animation.setEndValue(0.0)
     animation.setEasingCurve(QEasingCurve.Type.InCubic)
 
-    def _finish(w=widget):
-        w.hide()
-        _clear_effect(w)
-        w.setProperty(_ANIMATION_PROPERTY, None)
+    widget_ref = weakref.ref(widget)
+
+    def _finish():
+        current = widget_ref()
+        if current is not None:
+            try:
+                current.hide()
+                _clear_effect(current)
+                current.setProperty(_ANIMATION_PROPERTY, None)
+            except RuntimeError:
+                pass  # C++ 控件可能已随所属窗口销毁
         if on_done is not None:
             on_done()
 

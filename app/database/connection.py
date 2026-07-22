@@ -28,6 +28,7 @@ class Database:
     def __init__(self, db_path: Path | str):
         self._path = Path(db_path)
         self._conn: sqlite3.Connection | None = None
+        self._savepoint_serial = 0
 
     @property
     def path(self) -> Path:
@@ -98,17 +99,37 @@ class Database:
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
-        """写操作事务：成功提交，失败回滚并记录日志。"""
+        """Run writes in an explicit transaction, including schema DDL."""
         conn = self._require_conn()
+        savepoint = None
         try:
+            if conn.in_transaction:
+                self._savepoint_serial += 1
+                savepoint = f"aure_nested_{self._savepoint_serial}"
+                conn.execute(f"SAVEPOINT {savepoint}")
+            else:
+                # sqlite3 does not automatically BEGIN for every DDL
+                # statement. An explicit BEGIN keeps migrations atomic.
+                conn.execute("BEGIN")
             yield conn
-            conn.commit()
+            if savepoint is not None:
+                conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+            else:
+                conn.commit()
         except sqlite3.Error as exc:
-            conn.rollback()
+            if savepoint is not None:
+                conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+                conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+            else:
+                conn.rollback()
             logger.exception("数据库事务失败，已回滚")
             raise DatabaseError(_GENERIC_ERROR_MESSAGE) from exc
         except Exception:
-            conn.rollback()
+            if savepoint is not None:
+                conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+                conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+            else:
+                conn.rollback()
             raise
 
     def query_all(self, sql: str, params: Sequence[Any] = ()) -> list[sqlite3.Row]:

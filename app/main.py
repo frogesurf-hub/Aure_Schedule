@@ -22,6 +22,7 @@ from app.database.repositories.task_dependency_repository import (
 )
 from app.database.repositories.task_repository import TaskRepository
 from app.database.repositories.taxonomy_repository import TaxonomyRepository
+from app.database.repositories.workflow_repository import WorkflowRepository
 from app.database.repositories.task_goal_link_repository import (
     TaskGoalLinkRepository,
 )
@@ -48,6 +49,7 @@ from app.services.reminder_service import ReminderService
 from app.services.task_dependency_service import TaskDependencyService
 from app.services.task_service import TaskService
 from app.services.taxonomy_service import TaxonomyService
+from app.services.workflow_service import WorkflowService
 from app.services.startup_service import (
     StartupServiceError,
     WindowsStartupService,
@@ -231,6 +233,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         dependency_service = TaskDependencyService(
             dependency_repository, task_repository
         )
+        workflow_service = WorkflowService(
+            service, dependency_service, WorkflowRepository(db)
+        )
         settings_store = SettingsStore()
         try:
             startup_service = WindowsStartupService()
@@ -295,6 +300,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             schema_version=schema_version,
             startup_service=startup_service,
             taxonomy_service=taxonomy_service,
+            workflow_service=workflow_service,
         )
     except Exception as exc:
         _safe_diagnostic_call(

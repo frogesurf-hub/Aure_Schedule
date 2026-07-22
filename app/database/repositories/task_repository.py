@@ -480,11 +480,16 @@ class TaskRepository:
         self, rule_id: int, today: date
     ) -> list[Task]:
         """规则编辑时可安全重建的实例：未完成、今天及以后、
-        未单独编辑（override=0）且没有延期历史。"""
+        未单独编辑、没有延期历史，且未参与依赖或工作流画布。"""
         rows = self._db.query_all(
             "SELECT * FROM tasks WHERE recurrence_rule_id = ?"
             " AND status = 'pending' AND recurrence_occurrence_date >= ?"
-            " AND is_recurrence_override = 0 AND delay_count = 0",
+            " AND is_recurrence_override = 0 AND delay_count = 0"
+            " AND NOT EXISTS (SELECT 1 FROM task_dependencies AS d"
+            " WHERE d.predecessor_task_id = tasks.id"
+            " OR d.successor_task_id = tasks.id)"
+            " AND NOT EXISTS (SELECT 1 FROM workflow_node_positions AS w"
+            " WHERE w.task_id = tasks.id)",
             (rule_id, today.isoformat()),
         )
         return self._hydrate_tasks([_row_to_task(row) for row in rows])

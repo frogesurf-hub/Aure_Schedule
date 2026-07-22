@@ -65,6 +65,10 @@ class PlaceholderPage(QWidget):
 
         layout.addStretch(2)
 
+    def refresh(self) -> None:
+        """Keep the same refresh contract as implemented navigation pages."""
+        return None
+
     def apply_ui_scale(self) -> None:
         self._title_rule.apply_ui_scale()
         if self._ornament is not None:

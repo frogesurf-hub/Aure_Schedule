@@ -451,6 +451,27 @@ CREATE INDEX IF NOT EXISTS idx_recurrence_rule_tag_links_tag_id
 ON recurrence_rule_tag_links(tag_id)
 """
 
+_CREATE_WORKFLOW_NODE_POSITIONS_TABLE = """
+CREATE TABLE IF NOT EXISTS workflow_node_positions (
+    task_id    INTEGER PRIMARY KEY,
+    x          REAL NOT NULL,
+    y          REAL NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
+)
+"""
+
+_CREATE_WORKFLOW_VIEW_STATE_TABLE = """
+CREATE TABLE IF NOT EXISTS workflow_view_state (
+    id         INTEGER PRIMARY KEY CHECK (id = 1),
+    zoom       REAL NOT NULL DEFAULT 1.0
+                    CHECK (zoom >= 0.4 AND zoom <= 2.0),
+    center_x   REAL NOT NULL DEFAULT 0.0,
+    center_y   REAL NOT NULL DEFAULT 0.0,
+    updated_at TEXT NOT NULL
+)
+"""
+
 
 @dataclass(frozen=True)
 class Migration:
@@ -571,6 +592,14 @@ MIGRATIONS: tuple[Migration, ...] = (
             _CREATE_TASK_TAG_LINKS_TAG_INDEX,
             _CREATE_GOAL_TAG_LINKS_TAG_INDEX,
             _CREATE_RECURRENCE_RULE_TAG_LINKS_TAG_INDEX,
+        ),
+    ),
+    Migration(
+        version=11,
+        description="Add workflow canvas positions and view state",
+        statements=(
+            _CREATE_WORKFLOW_NODE_POSITIONS_TABLE,
+            _CREATE_WORKFLOW_VIEW_STATE_TABLE,
         ),
     ),
 )
