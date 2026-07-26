@@ -567,6 +567,11 @@ QFrame#attentionRow[severity="soon"] {
 #cellTaskCompleted { font-size: 11px; color: @completed; }
 #cellMore { font-size: 11px; color: @faint; }
 
+/* 日历快速完成：命中区透明；小型 ○ / ✓ 与 hover 圆由控件抗锯齿绘制。 */
+QToolButton#calendarQuickComplete {
+    background: transparent; border: none; padding: 0;
+}
+
 /* 单日计划面板 */
 QFrame#dayPanel {
     background-color: @card; border: 1px solid @border; border-radius: 8px;

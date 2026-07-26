@@ -270,7 +270,7 @@ class MainWindow(QMainWindow):
             self._workflow_page.dependencies_changed.connect(
                 self._on_workflow_dependencies_changed
             )
-        # 日历拖动改期后刷新任务总览 / 首页（日历自身已刷新）
+        # 日历改期 / 快速完成后刷新所有任务相关页面（日历自身已刷新）
         self._calendar.tasks_changed.connect(self._on_calendar_tasks_changed)
         # 周总结 / 忏悔页（v0.9）：首页跳转与任务变化后的跨页刷新
         self._dashboard.view_weekly_requested.connect(
@@ -659,11 +659,16 @@ class MainWindow(QMainWindow):
         self._update_reminder_badge()
 
     def _on_calendar_tasks_changed(self) -> None:
-        """日历拖动改期后刷新任务总览与首页（日历自身已刷新）。"""
-        self._overview.refresh()
-        self._dashboard.refresh()
-        self._workflow_page.refresh()
-        self._reminder_center.refresh()
+        """日历任务变化后同步所有任务状态消费者（日历自身已刷新）。"""
+        for page in (
+            self._dashboard, self._overview, self._recurring_page,
+            self._reminder_center, self._goal_center, self._weekly_page,
+            self._repentance_page, self._workflow_page,
+        ):
+            refresh = getattr(page, "refresh", None)
+            if callable(refresh):
+                refresh()
+        self._update_reminder_badge()
 
     def _on_overview_tasks_changed(self) -> None:
         """批量删除后刷新首页、日历、周期任务、周总结、忏悔页。"""

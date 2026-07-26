@@ -1,7 +1,7 @@
 """日历计划页：月视图 + 单日计划面板（v0.5 基础版）。
 
-只读取计划安排与截止安排两套字段做展示与入口，
-不改动任何任务状态、延期、逾期、依赖或目标业务规则。
+计划与截止字段只负责日历展示；快速完成与恢复始终通过 TaskService
+正式入口，不在 UI 层复制状态、历史、依赖、提醒或周期业务规则。
 """
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from datetime import date, datetime
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
+    QApplication,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -36,6 +37,9 @@ from app.ui.widgets.calendar_day_cell import (
     CalendarDayCell,
     plan_task_payload,
 )
+from app.ui.widgets.calendar_quick_complete_button import (
+    CalendarQuickCompleteButton,
+)
 from app.ui.widgets.calendar_task_item import CalendarTaskItem
 from app.ui.widgets.decorations import PageTitleRule
 from app.ui.widgets.scale_control import UiScaleControl
@@ -45,7 +49,7 @@ _MAX_GRID_ROWS = 7  # 表头 1 行 + 最多 6 周
 
 
 class CalendarPlanningPage(QWidget):
-    # 拖动改期成功后通知主窗口刷新任务总览 / 首页
+    # 日历任务变更后通知主窗口刷新所有任务相关页面
     tasks_changed = Signal()
 
     def __init__(
@@ -72,6 +76,7 @@ class CalendarPlanningPage(QWidget):
         self._task_goals: dict[int, list[Goal]] = {}
         self._recurrence_labels: dict[int, str] = {}
         self._dependency_summaries: dict[int, TaskDependencySummary] = {}
+        self._quick_complete_in_flight: set[int] = set()
         self._build_ui()
         self.refresh()
 
@@ -208,6 +213,10 @@ class CalendarPlanningPage(QWidget):
         self._grid.setSpacing(spx(4))
         for btn in (self._prev_btn, self._next_btn):
             btn.setFixedWidth(spx(36))
+        for cell in self.findChildren(CalendarDayCell):
+            cell.apply_ui_scale()
+        for item in self.findChildren(CalendarTaskItem):
+            item.apply_ui_scale()
 
     # ---------- 数据刷新 ----------
 
@@ -278,6 +287,9 @@ class CalendarPlanningPage(QWidget):
                 cell.day_clicked.connect(self._on_day_clicked)
                 cell.task_clicked.connect(self._open_task_editor)
                 cell.task_dropped.connect(self._on_task_dropped)
+                cell.task_completion_requested.connect(
+                    self._on_quick_completion_requested
+                )
                 self._grid.addWidget(cell, row, column)
         # 周数在 4～6 之间变化：未使用的行 stretch 归零
         for row in range(1, _MAX_GRID_ROWS):
@@ -351,11 +363,127 @@ class CalendarPlanningPage(QWidget):
                 drag_payload=payload,
             )
             item.clicked.connect(self._open_task_editor)
+            item.completion_requested.connect(
+                self._on_quick_completion_requested
+            )
             self._sections_box.insertWidget(index, item)
             index += 1
         return index
 
     # ---------- 交互 ----------
+
+    def _confirm_complete_with_pending(self, task, pending: int) -> bool:
+        """与任务总览一致：仍有未完成前置时先确认。"""
+        box = QMessageBox(self)
+        box.setWindowTitle("完成确认")
+        box.setText(
+            f"“{task.title}”仍有 {pending} 项前置任务未完成。"
+            "仍要标记为完成吗？"
+        )
+        confirm_btn = box.addButton(
+            "仍然完成", QMessageBox.ButtonRole.AcceptRole
+        )
+        cancel_btn = box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(cancel_btn)
+        box.exec()
+        return box.clickedButton() is confirm_btn
+
+    def _quick_complete_button(
+        self, task_id: int
+    ) -> CalendarQuickCompleteButton | None:
+        source = self.sender()
+        if isinstance(source, CalendarQuickCompleteButton):
+            return source
+        if isinstance(source, QWidget):
+            return next(
+                (
+                    button
+                    for button in source.findChildren(
+                        CalendarQuickCompleteButton
+                    )
+                    if button.task_id == task_id
+                ),
+                None,
+            )
+        return None
+
+    def _on_quick_completion_requested(
+        self, task_id: int, desired_completed: bool
+    ) -> None:
+        """经正式服务入口完成 / 恢复一个真实任务实例。"""
+        task_id = int(task_id)
+        desired_completed = bool(desired_completed)
+        button = self._quick_complete_button(task_id)
+        if task_id in self._quick_complete_in_flight:
+            if button is not None:
+                button.finish_operation()
+            return
+
+        self._quick_complete_in_flight.add(task_id)
+        keep_cooldown = False
+        try:
+            task = self._service.get_task(task_id)
+            if task is None:
+                raise TaskServiceError(
+                    "任务不存在，可能已被删除。"
+                )
+
+            # 旧按钮重复发出同一个目标状态时安静结束，绝不反向 toggle。
+            if task.is_completed == desired_completed:
+                if button is not None:
+                    button.finish_operation()
+                self.refresh()
+                return
+
+            if (
+                desired_completed
+                and self._dependency_service is not None
+            ):
+                pending = (
+                    self._dependency_service.pending_predecessor_count(
+                        task_id
+                    )
+                )
+                if pending and not self._confirm_complete_with_pending(
+                    task, pending
+                ):
+                    if button is not None:
+                        button.finish_operation()
+                    return
+
+            if desired_completed:
+                self._service.complete_task(task_id)
+            else:
+                self._service.reopen_task(task_id)
+            keep_cooldown = True
+        except (TaskServiceError, DatabaseError) as exc:
+            if button is not None:
+                button.finish_operation()
+            try:
+                self.refresh()
+            except DatabaseError:
+                pass
+            QMessageBox.warning(self, "操作失败", str(exc))
+            return
+        finally:
+            if keep_cooldown:
+                app = QApplication.instance()
+                interval = (
+                    app.doubleClickInterval() if app is not None else 400
+                )
+                QTimer.singleShot(
+                    interval + 50,
+                    lambda task_id=task_id: (
+                        self._quick_complete_in_flight.discard(task_id)
+                    ),
+                )
+            else:
+                self._quick_complete_in_flight.discard(task_id)
+
+        self.refresh()
+        self.tasks_changed.emit()
+        action = "已完成" if desired_completed else "已恢复为未完成"
+        self._show_toast(f"{action}“{task.title}”")
 
     def _on_day_clicked(self, day: date) -> None:
         self._selected_date = day
