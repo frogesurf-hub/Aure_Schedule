@@ -25,6 +25,9 @@ from PySide6.QtWidgets import (
 from app.models.task import Task
 from app.services.task_service import DayPlan, calendar_cell_entries
 from app.ui.scaling import spx
+from app.ui.widgets.calendar_quick_complete_button import (
+    CalendarQuickCompleteButton,
+)
 
 _SUMMARY_LIMIT = 2
 _TITLE_MAX_CHARS = 12
@@ -90,6 +93,7 @@ class _TaskSummaryLabel(QLabel):
     """
 
     clicked = Signal(int)
+    completion_requested = Signal(int, bool)
 
     def __init__(
         self,
@@ -97,6 +101,8 @@ class _TaskSummaryLabel(QLabel):
         text: str,
         object_name: str,
         drag_payload: dict | None = None,
+        completed: bool = False,
+        always_show_quick: bool = False,
     ):
         super().__init__(text)
         self._task_id = task_id
@@ -113,6 +119,21 @@ class _TaskSummaryLabel(QLabel):
         self.setSizePolicy(
             QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
         )
+        self._quick_complete_button = CalendarQuickCompleteButton(
+            task_id,
+            completed=completed,
+            always_visible=always_show_quick,
+            compact=True,
+            parent=self,
+        )
+        self._quick_complete_button.pressed.connect(
+            self._cancel_pending_click
+        )
+        self._quick_complete_button.completion_requested.connect(
+            self.completion_requested
+        )
+        self.setMinimumHeight(self._quick_complete_button.height())
+        self._sync_quick_button_margin()
 
     @property
     def is_draggable(self) -> bool:
@@ -122,6 +143,46 @@ class _TaskSummaryLabel(QLabel):
         if self._drag_payload is None:
             return None
         return encode_plan_task(self._drag_payload)
+
+    def _sync_quick_button_margin(self) -> None:
+        """隐藏按钮时把标题宽度完整还给未来日期任务。"""
+        right = (
+            self._quick_complete_button.width() + spx(2)
+            if self._quick_complete_button.is_quick_visible
+            else 0
+        )
+        self.setContentsMargins(0, 0, right, 0)
+
+    def _cancel_pending_click(self) -> None:
+        self._press_pos = None
+
+    def apply_ui_scale(self) -> None:
+        """同步按钮、摘要行高度与为标题预留的空间。"""
+        self._quick_complete_button.apply_ui_scale()
+        self.setMinimumHeight(self._quick_complete_button.height())
+        self._sync_quick_button_margin()
+        self._position_quick_button()
+
+    def _position_quick_button(self) -> None:
+        button = self._quick_complete_button
+        button.move(
+            max(0, self.width() - button.width()),
+            max(0, (self.height() - button.height()) // 2),
+        )
+
+    def resizeEvent(self, event) -> None:
+        self._position_quick_button()
+        super().resizeEvent(event)
+
+    def enterEvent(self, event) -> None:
+        self._quick_complete_button.set_hovered(True)
+        self._sync_quick_button_margin()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self._quick_complete_button.set_hovered(False)
+        self._sync_quick_button_margin()
+        super().leaveEvent(event)
 
     def mousePressEvent(self, event) -> None:
         # 抓住鼠标（不下传父级）以便追踪移动，判断是点击还是拖拽
@@ -167,7 +228,7 @@ def _entry_prefix(task: Task, day: date, now: datetime) -> tuple[str, str]:
     不被周期标记盖过。
     """
     if task.is_completed:
-        prefix, name = "✓ ", "cellTaskCompleted"
+        prefix, name = "", "cellTaskCompleted"
     elif task.is_overdue(now):
         prefix, name = "! ", "cellTaskOverdue"
     elif task.due_date == day:
@@ -198,6 +259,7 @@ class CalendarDayCell(QFrame):
     day_clicked = Signal(object)
     task_clicked = Signal(int)
     task_dropped = Signal(int, object)   # (task_id, target_date)
+    task_completion_requested = Signal(int, bool)
 
     def __init__(
         self,
@@ -251,12 +313,22 @@ class CalendarDayCell(QFrame):
         entries, extra = calendar_cell_entries(plan, now, _SUMMARY_LIMIT)
         for task in entries:
             prefix, object_name = _entry_prefix(task, plan.day, now)
+            always_show_quick = (
+                task.is_completed
+                or plan.day == now.date()
+                or task.is_overdue(now)
+            )
             label = _TaskSummaryLabel(
                 task.id, prefix + _truncate(task.title), object_name,
                 drag_payload=plan_task_payload(task, plan.day),
+                completed=task.is_completed,
+                always_show_quick=always_show_quick,
             )
             label.setToolTip(task.title)
             label.clicked.connect(self.task_clicked)
+            label.completion_requested.connect(
+                self.task_completion_requested
+            )
             box.addWidget(label)
         if extra:
             more = QLabel(f"+{extra} 项")
@@ -267,6 +339,11 @@ class CalendarDayCell(QFrame):
     @property
     def day(self) -> date:
         return self._day
+
+    def apply_ui_scale(self) -> None:
+        """同步日期格内所有任务摘要的快速按钮几何。"""
+        for label in self.findChildren(_TaskSummaryLabel):
+            label.apply_ui_scale()
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:

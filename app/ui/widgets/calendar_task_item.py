@@ -31,13 +31,16 @@ from app.ui.widgets.calendar_day_cell import (
     encode_plan_task,
     start_plan_task_drag,
 )
+from app.ui.widgets.calendar_quick_complete_button import (
+    CalendarQuickCompleteButton,
+)
 from app.utils.dates import format_plan_text
 
 _STATUS_PREFIX = {
-    TaskViewStatus.INCOMPLETE: "○ ",
+    TaskViewStatus.INCOMPLETE: "",
     TaskViewStatus.DELAYED: "↷ ",
     TaskViewStatus.OVERDUE: "! ",
-    TaskViewStatus.COMPLETED: "✓ ",
+    TaskViewStatus.COMPLETED: "",
 }
 
 _STATE_NAMES = {
@@ -77,6 +80,7 @@ class CalendarTaskItem(QFrame):
     """
 
     clicked = Signal(int)
+    completion_requested = Signal(int, bool)
 
     def __init__(
         self,
@@ -115,6 +119,18 @@ class CalendarTaskItem(QFrame):
 
         top = QHBoxLayout()
         top.setSpacing(spx(8))
+        self._quick_complete_button = CalendarQuickCompleteButton(
+            task.id,
+            completed=task.is_completed,
+            always_visible=True,
+            parent=self,
+        )
+        self._quick_complete_button.pressed.connect(
+            self._cancel_pending_click
+        )
+        self._quick_complete_button.completion_requested.connect(
+            self.completion_requested
+        )
         time_label = QLabel(_time_text(task, kind, day))
         time_label.setObjectName("itemTime")
         title_label = QLabel(task.title)
@@ -128,6 +144,7 @@ class CalendarTaskItem(QFrame):
             _STATUS_PREFIX[view] + TASK_VIEW_STATUS_LABELS[view]
         )
         status_label.setObjectName("itemStatus")
+        top.addWidget(self._quick_complete_button)
         top.addWidget(time_label)
         top.addWidget(title_label, 1)
         top.addWidget(status_label)
@@ -197,6 +214,14 @@ class CalendarTaskItem(QFrame):
         if self._drag_payload is None:
             return None
         return encode_plan_task(self._drag_payload)
+
+    def _cancel_pending_click(self) -> None:
+        """按钮按下后取消父条目的点击 / 拖动候选状态。"""
+        self._press_pos = None
+
+    def apply_ui_scale(self) -> None:
+        """保持单日面板按钮与月格按钮使用相同尺寸。"""
+        self._quick_complete_button.apply_ui_scale()
 
     def mousePressEvent(self, event) -> None:
         # 抓住鼠标以追踪移动，判断是点击还是拖拽
